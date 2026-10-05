@@ -80,7 +80,7 @@ docker compose down -v
 docker compose up -d db
 ```
 
-Do not run the reset command against a shared database or a volume containing data you need.
+`docker compose down -v` removes only this Compose project's local PostgreSQL container, network, and volume. It does not remove mobile-app caches, firmware/offline device queues, or any other local copies. Do not run the reset command against a shared database or a volume containing data you need.
 
 ## Data handling and retention
 
@@ -89,8 +89,9 @@ SW-T3 uses synthetic users, credentials, and access events only. Do not add real
 - **Kept:** synthetic schema fixtures and event-level test logs, only to verify access flows and offline synchronization.
 - **Who can see it:** repository contributors can see committed synthetic fixtures; local database access is limited to authorized project teammates on their development machines.
 - **Retention:** event-level test logs are kept for up to 30 days, then deleted. Aggregate counts may be kept for analysis only when needed and must not reconstruct individual access histories.
-- **End of testing:** delete synthetic test accounts, credentials, event logs, and local/offline copies when testing ends or the project wraps up.
-- **How to delete:** run the bounded [scripts/cleanup-synthetic-data.sql](scripts/cleanup-synthetic-data.sql) against the disposable local database, then run `docker compose down -v` to remove the local PostgreSQL volume. Do not use the script against shared or production data.
+- **30-day event cleanup:** run the bounded [scripts/purge-old-synthetic-events.sql](scripts/purge-old-synthetic-events.sql) against the disposable local database. It uses the server receipt timestamp for the cutoff and keeps recent synthetic rows.
+- **End of testing:** run [scripts/cleanup-synthetic-data.sql](scripts/cleanup-synthetic-data.sql) to delete the committed synthetic database fixtures, then run `docker compose down -v` to remove only the local PostgreSQL volume. Do not use either script against shared or production data.
+- **Mobile and firmware cleanup:** local mobile caches and firmware/offline device queues are not implemented yet. When those components exist, they must document and verify separate test-end steps to clear their local cache and device queue; Compose does not handle those copies.
 
 The 30-day period is a practical prototype suggestion, not a period required by KVKK. KVKK guidance ties storage to applicable legal requirements or the purpose for processing, then calls for erasure, destruction, or anonymization when data is no longer needed. A real deployment must be reviewed with the relevant advisor or data controller.
 
