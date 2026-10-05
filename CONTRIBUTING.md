@@ -4,7 +4,7 @@
 
 1. Find or create the GitHub issue for the task.
 2. For shared work, identify one lead owner and list supporting teammates in the issue.
-3. Read the relevant contract before coding: `database/schema.sql` or `contracts/ble/ble-contract.md`.
+3. Read the relevant contract before coding: `services/backend/migrations/0001_initial_schema.sql` or `contracts/ble/ble-contract.md`.
 
 ## Branches
 
@@ -43,8 +43,9 @@ git status --short
 Update the schema and ER diagram together. Recreate the local database after schema changes:
 
 ```sh
-docker compose -f database/docker-compose.yml down -v
-docker compose -f database/docker-compose.yml up -d
+cp .env.example .env
+docker compose down -v
+docker compose up -d db
 ```
 
 Document backward-incompatible changes in the pull request.
