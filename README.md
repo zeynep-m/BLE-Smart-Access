@@ -23,7 +23,6 @@ contracts/
 docs/
   architecture/            System diagrams and component boundaries
   decisions/               Architecture Decision Records (ADRs)
-  github-setup.md          Repository issues, branches, and PR settings
 hardware/
   schematics/              Circuit diagrams and wiring notes
   components/              BOM, datasheets, and selection notes
@@ -58,7 +57,7 @@ The `Responsible`/reviewer for each component should be recorded in team plannin
 This is a structure-first repository. Before adding framework scaffolding, each team should confirm the toolchain and write its setup/test commands in the component README.
 
 1. Clone the repository and create a branch for one WBS task.
-2. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the relevant contract README.
+2. Read `CONTRIBUTING.md` and the relevant contract README.
 3. Open or link a GitHub issue with the WBS task ID, owner, acceptance criteria, and dependencies.
 4. Make the change in the owning component. Update shared contracts in the same PR when behavior or payloads change.
 5. Open a pull request and request review from the affected department(s).
@@ -68,19 +67,43 @@ This is a structure-first repository. Before adding framework scaffolding, each 
 Requirements: Docker or Docker Desktop with Compose.
 
 ```sh
-docker compose -f database/docker-compose.yml up -d
+cp .env.example .env
+docker compose up -d db
 ```
 
-The database is available at `localhost:5432` with the local development defaults documented in [database/docker-compose.yml](database/docker-compose.yml). The database volume is disposable:
+The root Compose file starts PostgreSQL, applies [services/backend/migrations/0001_initial_schema.sql](services/backend/migrations/0001_initial_schema.sql), and then loads the synthetic [database/seed.sql](database/seed.sql). The canonical ERD and data-handling policy are in [docs/architecture/data-model.md](docs/architecture/data-model.md). The `.env.example` values are for throwaway local development only. Never commit `.env` or use these values for shared or deployed databases.
+
+To reset only this disposable local database and reapply the migration and seed data:
 
 ```sh
-docker compose -f database/docker-compose.yml down -v
+docker compose down -v
+docker compose up -d db
 ```
 
-The schema, ER diagram, and fictional seed data are in [database](database). Do not put real passwords, tokens, signing keys, or personal access logs in Git; use untracked `.env` files for local overrides.
+`docker compose down -v` removes only this Compose project's local PostgreSQL container, network, and volume. It does not remove mobile-app caches, firmware/offline device queues, or any other local copies. Do not run the reset command against a shared database or a volume containing data you need.
+
+## Data handling and retention
+
+SW-T3 uses synthetic users, credentials, and access events only. Do not add real names, real door-access records, raw credentials, signing secrets, private keys, or live access data.
+
+- **Kept:** synthetic schema fixtures and event-level test logs, only to verify access flows and offline synchronization.
+- **Who can see it:** repository contributors can see committed synthetic fixtures; local database access is limited to authorized project teammates on their development machines.
+- **Retention:** event-level test logs are kept for up to 30 days, then deleted. Aggregate counts may be kept for analysis only when needed and must not reconstruct individual access histories.
+- **30-day event cleanup:** the designated SW-T3 database maintainer or backend owner runs the bounded [scripts/purge-old-synthetic-events.sql](scripts/purge-old-synthetic-events.sql) daily against the disposable local database. It uses the server receipt timestamp for the cutoff and keeps recent synthetic rows. If the rule must be a strict 30-day maximum, run it close to the expiry time.
+- **End of testing:** run [scripts/cleanup-synthetic-data.sql](scripts/cleanup-synthetic-data.sql) to delete the committed synthetic database fixtures, then run `docker compose down -v` to remove only the local PostgreSQL volume. Do not use either script against shared or production data.
+- **Mobile and firmware cleanup:** local mobile caches and firmware/offline device queues are not implemented yet. When those components exist, they must document and verify separate test-end steps to clear their local cache and device queue; Compose does not handle those copies.
+
+The 30-day period is a practical prototype suggestion, not a period required by KVKK. KVKK guidance ties storage to applicable legal requirements or the purpose for processing, then calls for erasure, destruction, or anonymization when data is no longer needed. A real deployment must be reviewed with the relevant advisor or data controller.
+
+Daily purge command, run from the repository root while Compose is running:
+
+```sh
+docker compose exec -T db psql -U ble_app -d ble_smart_access -v ON_ERROR_STOP=1 \
+  < scripts/purge-old-synthetic-events.sql
+```
+
+Change the database name and user if `.env` uses different values.
 
 ## Current status
 
-The repository contains the agreed starting layout and interface-documentation stubs. It does not yet define final BLE bytes, API routes, database migrations, or production cryptographic key handling. Those decisions belong in the contracts and ADRs before implementation.
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a branch or pull request. Repository ownership is documented in [OWNERSHIP.md](OWNERSHIP.md), the current BLE draft is documented in [contracts/ble/ble-contract.md](contracts/ble/ble-contract.md), and the database contract is defined by [database/schema.sql](database/schema.sql).
+The repository contains the agreed starting layout, interface-documentation stubs, and an initial SW-T3 database migration draft. The ERD and open data-model decisions are documented in [docs/architecture/data-model.md](docs/architecture/data-model.md). Final BLE bytes, API routes, production retention rules, and production cryptographic key handling still require the relevant team and advisor review.
