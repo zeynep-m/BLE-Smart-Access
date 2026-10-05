@@ -89,11 +89,20 @@ SW-T3 uses synthetic users, credentials, and access events only. Do not add real
 - **Kept:** synthetic schema fixtures and event-level test logs, only to verify access flows and offline synchronization.
 - **Who can see it:** repository contributors can see committed synthetic fixtures; local database access is limited to authorized project teammates on their development machines.
 - **Retention:** event-level test logs are kept for up to 30 days, then deleted. Aggregate counts may be kept for analysis only when needed and must not reconstruct individual access histories.
-- **30-day event cleanup:** run the bounded [scripts/purge-old-synthetic-events.sql](scripts/purge-old-synthetic-events.sql) against the disposable local database. It uses the server receipt timestamp for the cutoff and keeps recent synthetic rows.
+- **30-day event cleanup:** the designated SW-T3 database maintainer or backend owner runs the bounded [scripts/purge-old-synthetic-events.sql](scripts/purge-old-synthetic-events.sql) daily against the disposable local database. It uses the server receipt timestamp for the cutoff and keeps recent synthetic rows. If the rule must be a strict 30-day maximum, run it close to the expiry time.
 - **End of testing:** run [scripts/cleanup-synthetic-data.sql](scripts/cleanup-synthetic-data.sql) to delete the committed synthetic database fixtures, then run `docker compose down -v` to remove only the local PostgreSQL volume. Do not use either script against shared or production data.
 - **Mobile and firmware cleanup:** local mobile caches and firmware/offline device queues are not implemented yet. When those components exist, they must document and verify separate test-end steps to clear their local cache and device queue; Compose does not handle those copies.
 
 The 30-day period is a practical prototype suggestion, not a period required by KVKK. KVKK guidance ties storage to applicable legal requirements or the purpose for processing, then calls for erasure, destruction, or anonymization when data is no longer needed. A real deployment must be reviewed with the relevant advisor or data controller.
+
+Daily purge command, run from the repository root while Compose is running:
+
+```sh
+docker compose exec -T db psql -U ble_app -d ble_smart_access -v ON_ERROR_STOP=1 \
+  < scripts/purge-old-synthetic-events.sql
+```
+
+Change the database name and user if `.env` uses different values.
 
 ## Current status
 
