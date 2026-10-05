@@ -4,7 +4,7 @@
 
 1. Find or create the GitHub issue for the task.
 2. For shared work, identify one lead owner and list supporting teammates in the issue.
-3. Read the relevant contract before coding: `database/schema.sql` or `docs/interfaces/ble-contract.md`.
+3. Read the relevant contract before coding: `database/schema.sql` or `contracts/ble/ble-contract.md`.
 
 ## Branches
 
