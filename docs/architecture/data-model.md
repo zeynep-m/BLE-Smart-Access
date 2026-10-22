@@ -19,6 +19,9 @@ erDiagram
 	DOORS ||--o{ ACCESS_EVENTS : records
 	DOOR_DEVICES ||--o{ ACCESS_EVENTS : reports
 	USERS o|--o{ ADMIN_AUDIT_EVENTS : performs
+	USERS ||--o{ NOTIFICATIONS : receives
+	DOORS o|--o{ NOTIFICATIONS : references
+	ACCESS_EVENTS o|--o{ NOTIFICATIONS : references
 ```
 
 `USERS` to `DOOR_DEVICES` represents the administrator who registered/provisioned the device. A device can exist without a current user association. The access-event actor can be null for unknown or invalid credentials.
@@ -36,6 +39,7 @@ erDiagram
 | `credential_issuances` | Metadata for short-lived, door/challenge-bound tickets | Never store raw ticket or signing secret; expire/revoke state updated transactionally |
 | `access_events` | Allow/deny outcomes from the door | Idempotent event ID, opaque credential reference, and per-device sequence for offline sync |
 | `admin_audit_events` | Administrative changes such as grant creation/revocation | Log only whitelisted change details; avoid copying full user records |
+| `notifications` | Recipient-scoped informational messages | Read state is represented by nullable `read_at`; never store credentials or raw BLE payloads |
 
 ## Draft design rules
 
