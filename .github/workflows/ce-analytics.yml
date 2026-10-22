@@ -1,0 +1,33 @@
+# CE analytics service: tests and the detection/latency evaluation.
+name: ce-analytics
+
+on:
+  pull_request:
+    paths:
+      - "services/analytics-assistant/**"
+      - ".github/workflows/ce-analytics.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/analytics-assistant/**"
+
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: services/analytics-assistant
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - run: python -m pytest
+      - run: python -m ce_analytics.evaluate

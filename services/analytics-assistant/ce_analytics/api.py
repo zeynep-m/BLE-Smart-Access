@@ -1,0 +1,97 @@
+"""Internal HTTP API of the CE analytics service (CE-T15, CE-T19).
+
+Advisory only: nothing here is consulted when a credential is issued or a door
+opens. Only the backend calls this service (X-Internal-Token), and it is the
+backend that applies the dashboard user's permissions before forwarding the
+role here. Contract: contracts/api/ce-analytics-internal.md.
+
+    CE_DEV_MODE=1 uvicorn ce_analytics.api:app --port 8200
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import time
+from typing import Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+from .assistant import Assistant, KeywordRouter
+from .model import RiskModel
+from .sources import FrameSource, LogSource, RestSource, from_access_events
+
+DEV_INTERNAL_TOKEN = "dev-internal-token"
+
+
+class ScoreRequest(BaseModel):
+    events: list[dict] = Field(default_factory=list)   # access_events rows; empty = pull from the backend
+    contamination: float = Field(default=0.05, gt=0, lt=0.5)
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    role: Literal["admin", "security"]                 # resolved by the backend from the JWT, never by the user
+    events: list[dict] = Field(default_factory=list)
+
+
+def create_app(internal_token: str | None = None, source: LogSource | None = None) -> FastAPI:
+    token = internal_token or os.environ.get("CE_INTERNAL_TOKEN") or (
+        DEV_INTERNAL_TOKEN if os.environ.get("CE_DEV_MODE") == "1" else None)
+    if not token:
+        raise RuntimeError("CE_INTERNAL_TOKEN is not set (or set CE_DEV_MODE=1 for local development)")
+    backend_url = os.environ.get("CE_BACKEND_URL")
+    backend_token = os.environ.get("CE_BACKEND_TOKEN", "")
+    app = FastAPI(title="CE analytics service", version="2.0.0")
+    state: dict = {"risk": None}
+
+    def require_internal(x_internal_token: str | None = Header(default=None)) -> None:
+        if not x_internal_token or not hmac.compare_digest(x_internal_token.encode("utf-8", "surrogateescape"), token.encode()):
+            raise HTTPException(status_code=401, detail="missing or wrong X-Internal-Token")
+
+    def events_source(rows: list[dict]) -> LogSource:
+        if rows:
+            return FrameSource(from_access_events(rows), state["risk"])
+        if source is not None:
+            return source
+        if backend_url:
+            return RestSource(backend_url, backend_token)
+        raise HTTPException(status_code=400, detail="no events given and CE_BACKEND_URL is not configured")
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        return {"status": "ok", "service": "ce-analytics"}
+
+    @app.post("/internal/v1/risk/score", dependencies=[Depends(require_internal)])
+    def score(req: ScoreRequest) -> dict:
+        """Batch job: fit the Isolation Forest on the given window and score every event."""
+        src = events_source(req.events)
+        df = src.records()
+        if len(df) < 20:
+            raise HTTPException(status_code=400, detail="need at least 20 events to score")
+        t0 = time.perf_counter()
+        scored = RiskModel(contamination=req.contamination).fit(df).score(df)
+        state["risk"] = scored
+        return {"events": len(df), "flagged": int(scored.flagged.sum()),
+                "seconds": round(time.perf_counter() - t0, 3),
+                "scores": [{"event_id": str(r.event_id), "risk": float(r.risk), "flagged": bool(r.flagged)}
+                           for r in scored.itertuples()]}
+
+    @app.post("/internal/v1/assistant/ask", dependencies=[Depends(require_internal)])
+    def ask(req: AskRequest) -> dict:
+        src = events_source(req.events)
+        if getattr(src, "risk", None) is None:
+            src.risk = state["risk"]
+        ans = Assistant(KeywordRouter(), src, role=req.role).ask(req.question)
+        return {"answer": ans.text, "function": ans.function, "arguments": ans.args,
+                "result": ans.result, "grounded": ans.grounded}
+
+    return app
+
+
+app = None
+try:
+    app = create_app()
+except RuntimeError:
+    pass
