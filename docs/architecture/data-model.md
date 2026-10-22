@@ -1,8 +1,8 @@
-# Initial data model draft
+# Initial data model
 
-Status: draft for SW-T3 review. AD-T4 prototype data handling is recorded below.
+Status: approved for the SW-T3 project prototype. AD-T4 prototype data handling is recorded below.
 
-Review the initial schema with Software Engineering, Computer Engineering, and Electrical and Electronics Engineering before applying it to shared data. The draft is at [services/backend/migrations/0001_initial_schema.sql](../../services/backend/migrations/0001_initial_schema.sql).
+The schema was approved by Software Engineering, Computer Engineering, and Electrical and Electronics Engineering. It is at [services/backend/migrations/0001_initial_schema.sql](../../services/backend/migrations/0001_initial_schema.sql).
 
 ## Entity relationship diagram
 
@@ -37,7 +37,7 @@ erDiagram
 | `access_events` | Allow/deny outcomes from the door | Idempotent event ID, opaque credential reference, and per-device sequence for offline sync |
 | `admin_audit_events` | Administrative changes such as grant creation/revocation | Log only whitelisted change details; avoid copying full user records |
 
-## Draft design rules
+## Design rules
 
 - `users.system_role` is for application administration (for example, `member` or `admin`). `access_grants.access_role` is the door-specific permission context. The accepted role names and schedule format belong in the CE policy contract.
 - `credential_issuances` stores the ticket ID, challenge digest, door/device binding, issue/expiry time, status, policy version, and signing-key identifier. It does **not** store the ticket, HMAC secret, or private signing key.
@@ -48,7 +48,7 @@ erDiagram
 - The API service is the only service that reads/writes PostgreSQL directly. The CE policy service receives the minimum request context it needs through an internal API.
 - Do not add a production retention scheduler or production location detail until the relevant team and advisor review it.
 
-## Decisions needed before approval
+## Follow-up decisions for later contracts
 
 1. CE: accepted access-role names, schedule representation, and policy versioning.
 2. CE + EEE: HMAC vs. digital signature, ticket/key identifiers, key provisioning/rotation, and device revocation behavior.

@@ -106,4 +106,4 @@ Change the database name and user if `.env` uses different values.
 
 ## Current status
 
-The repository contains the agreed starting layout, interface-documentation stubs, and an initial SW-T3 database migration draft. The ERD and open data-model decisions are documented in [docs/architecture/data-model.md](docs/architecture/data-model.md). Final BLE bytes, API routes, production retention rules, and production cryptographic key handling still require the relevant team and advisor review.
+The repository contains the agreed starting layout, interface-documentation stubs, and the approved SW-T3 database migration. The ERD and follow-up data-model decisions are documented in [docs/architecture/data-model.md](docs/architecture/data-model.md). Final BLE bytes, API routes, production retention rules, and production cryptographic key handling still require the relevant team and advisor review.

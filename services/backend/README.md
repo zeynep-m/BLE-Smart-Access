@@ -4,7 +4,7 @@ Planned Node.js service with PostgreSQL persistence and the only public applicat
 
 The backend validates the app session, forwards the door challenge and request context to CE, and returns the CE decision/ticket to the app. Keep allow/deny rules and ticket issuance in one authoritative CE policy boundary; do not duplicate them in route handlers. The backend is the only component that should access the application database directly.
 
-## Local database (draft)
+## Local database
 
 From the repository root, copy `.env.example` to `.env`, then run:
 
@@ -24,4 +24,4 @@ WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 ```
 
-The initial SQL is a draft for SW-T3 review. Review it with SW, CE, and EEE before applying it to shared data. Open decisions belong in `docs/architecture/data-model.md`. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`.
+The SW-T3 schema has been approved by Software Engineering, Computer Engineering, and Electrical and Electronics Engineering for the project prototype. Open decisions that affect later contracts remain documented in `docs/architecture/data-model.md`. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`.
