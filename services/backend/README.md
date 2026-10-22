@@ -4,6 +4,14 @@ Planned Node.js service with PostgreSQL persistence and the only public applicat
 
 The backend validates the app session, forwards the door challenge and request context to CE, and returns the CE decision/ticket to the app. Keep allow/deny rules and ticket issuance in one authoritative CE policy boundary; do not duplicate them in route handlers. The backend is the only component that should access the application database directly.
 
+## Toolchain
+
+- Backend: Node.js with JavaScript; Node.js v24.21.0 and npm 11.19.0.
+
+## Development commands
+
+Backend build, test, and lint commands will be added when the Node.js project scaffold is created.
+
 ## Local database (draft)
 
 From the repository root, copy `.env.example` to `.env`, then run:
