@@ -8,4 +8,12 @@ Browser-based administration interface. Document the selected toolchain, setup, 
 
 ## Development commands
 
-Build, test, and lint commands will be added when the React/Vite project scaffold is created.
+From this directory:
+
+```sh
+npm install
+npm run dev
+npm run build
+npm test
+npm run lint
+```
