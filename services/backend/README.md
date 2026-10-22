@@ -21,7 +21,7 @@ npm run lint
 
 The health endpoint is available at `http://localhost:3000/health`.
 
-## Local database (draft)
+## Local database
 
 From the repository root, copy `.env.example` to `.env`, then run:
 
@@ -32,7 +32,7 @@ docker compose up -d db
 
 This starts local PostgreSQL 18 on `localhost:5432`. The credentials in `.env.example` are for throwaway local development only. Do not use them for a shared or deployed database, and do not commit `.env`.
 
-The initial migration is [0001_initial_schema.sql](migrations/0001_initial_schema.sql). Execute it against local development data only if you are not using the Compose initialization mount. Verify the result with:
+The migrations are [0001_initial_schema.sql](migrations/0001_initial_schema.sql) and [0002_notifications.sql](migrations/0002_notifications.sql). Execute them against local development data only if you are not using the Compose initialization mount. Verify the result with:
 
 ```sql
 SELECT table_name
@@ -41,4 +41,4 @@ WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 ```
 
-The initial SQL is a draft for SW-T3 review. Review it with SW, CE, and EEE before applying it to shared data. Open decisions belong in `docs/architecture/data-model.md`. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`.
+The SW-T9 notification migration adds storage for recipient-scoped, read-state notifications. API routes and payloads remain governed by the SW-T4 contract. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`.
