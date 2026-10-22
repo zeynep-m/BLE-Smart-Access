@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BLE Smart Access System - Backend REST API
-  version: 0.3.1-draft
+  version: 0.3.2-draft
   summary: SW-T4 deliverable. REST API contract and JSON payload schemas for the Node.js/Express backend.
   description: |
     Contract between the Node.js backend and its clients: the React Native iOS app,
@@ -12,6 +12,17 @@ info:
     another task (SW-T3 schema, SW-T5 BLE format, SW-T6/CE-T2 token format,
     CE-T3 checkAccess() and reason codes, CE-T4 offline cache, AD-T2 lock default,
     AD-T4 retention) and must be confirmed there.
+
+    Changes in 0.3.2 (review of PR "SW-T4: REST API contract"):
+    - Status enums follow the SW-T3 schema: user `active | disabled`, door `active | disabled | maintenance`.
+      `DoorUpdate.status` accepts the same values as `Door.status`. Field mapping to SW-T3 columns is listed
+      in the "Mapping to SW-T3" section below.
+    - Notification routes are marked provisional (`x-provisional: true`): persistence comes with the SW-T9
+      migration, and they are outside the SW-T4 acceptance scope until then.
+    - `BleId` lifecycle documented (assignment, uniqueness, required for issuance, DB columns).
+    - `Door.deviceId` is the door's current active device; replacement and history are documented,
+      and `DoorUpdate` accepts `deviceId` to replace the device.
+    - Local server is plain `http://localhost:3000`; HTTPS applies to shared/demo servers.
 
     Changes in 0.3.1:
     - Notification endpoints for SW-T9 (`contracts/api/notifications.md`): `GET /me/notifications`,
@@ -28,18 +39,32 @@ info:
     - `AccessLog` ids are strings, `occurredAt` may be null, `source` is `issuance` or `device`.
 
     Conventions
-    - Base path `/api/v1`, HTTPS only, JSON (`application/json; charset=utf-8`).
+    - Base path `/api/v1`, JSON (`application/json; charset=utf-8`).
     - Field names are camelCase. IDs are UUID v4 strings.
     - Timestamps are RFC 3339 in UTC (`2026-10-20T16:14:52Z`).
     - Binary values exchanged with BLE/crypto (challenges, credentials) are base64url without padding.
     - List endpoints use cursor pagination (`limit`, `cursor`) and return `{ data, page }`.
     - Every error returns the `Error` schema; `requestId` is echoed in the `X-Request-Id` header.
     - JWTs are never sent over BLE. The BLE access credential is a separate object (see `AccessCredential`).
+    - Transport: HTTPS on every shared or demo server. Local development (`http://localhost:3000`) is plain
+      HTTP, like the Node starter; tokens from a local server are never valid on a shared one.
+
+    Mapping to SW-T3 (`services/backend/migrations/0001_initial_schema.sql`)
+    - `User.id` = `users.user_id`, `User.status` = `users.account_status` (same values),
+      `User.role` = `users.system_role` with API `user` = DB `member` (`admin` = `admin`).
+    - `Door.id` = `doors.door_id`, `Door.status` = `doors.door_status` (same values),
+      `Door.deviceId` = `door_devices.device_ref` of the door's row with `device_status = 'active'`.
+    - `bleId` = `users.ble_id` / `doors.ble_id` (new columns, see `BleId`).
+    - `AccessLog.decision` `GRANTED | DENIED` = `access_events.decision` `granted | denied`.
+    - Door settings `offlineMode`, `rssiThreshold`, `failMode`, `Permission.schedule` (stored in
+      `access_grants.schedule_rule`), log review fields and notifications need columns or tables that
+      0001 does not have yet. [OPEN] SW-T3 follow-up migration (0002) for the door settings and review
+      fields, SW-T9 migration for notifications.
   contact:
     name: Software team (owner of SW-T4 - Yigit)
 servers:
-  - url: https://localhost:3000/api/v1
-    description: Local development
+  - url: http://localhost:3000/api/v1
+    description: Local development (plain HTTP, see Conventions)
   - url: https://{host}/api/v1
     description: Shared dev / demo server
     variables:
@@ -176,7 +201,7 @@ paths:
 
   /.well-known/jwks.json:
     servers:
-      - url: https://localhost:3000
+      - url: http://localhost:3000
       - url: https://{host}
         variables:
           host:
@@ -276,9 +301,12 @@ paths:
 
   /me/notifications:
     get:
+      x-provisional: true
       tags: [Me]
-      summary: Notifications of the current user
+      summary: '[PROVISIONAL] Notifications of the current user'
       description: |
+        PROVISIONAL: not part of the SW-T4 acceptance scope. Storage comes with the SW-T9 migration
+        (SW-T3 0001 has no notifications table); the shape may change until that migration is merged.
         Recipient is always the caller; there is no way to read another user's notifications.
         Notifications are created only by the backend from domain events (SW-T9); clients cannot create them.
         [OPEN] Admin access to other users' notifications is not defined (not needed so far).
@@ -299,8 +327,9 @@ paths:
 
   /me/notifications/{notificationId}/read:
     post:
+      x-provisional: true
       tags: [Me]
-      summary: Mark one notification as read
+      summary: '[PROVISIONAL] Mark one notification as read'
       description: Idempotent. Marking an already read notification returns 200 and keeps the first `readAt`.
       parameters:
         - $ref: '#/components/parameters/NotificationId'
@@ -319,8 +348,9 @@ paths:
 
   /me/notifications/read:
     post:
+      x-provisional: true
       tags: [Me]
-      summary: Mark several notifications as read
+      summary: '[PROVISIONAL] Mark several notifications as read'
       description: |
         Idempotent. Ids that do not exist or belong to another user are ignored and counted in `ignored`,
         so the response does not reveal whether they exist.
@@ -424,7 +454,7 @@ paths:
     patch:
       tags: [Users]
       summary: Update a user (admin)
-      description: Setting `status` to `suspended` also revokes all outstanding credentials of the user.
+      description: Setting `status` to `disabled` also revokes all outstanding credentials of the user (CE `USER_INACTIVE` on the next request).
       requestBody:
         required: true
         content:
@@ -444,7 +474,7 @@ paths:
     delete:
       tags: [Users]
       summary: Deactivate a user (admin)
-      description: Soft delete. The user is set to `deactivated`, credentials are revoked, logs are kept per the AD-T4 retention rule.
+      description: Soft delete. The user is set to `disabled` (SW-T3 has no separate deleted state), credentials are revoked, logs are kept per the AD-T4 retention rule. `bleId` is never reused.
       responses:
         '204': { description: Deactivated }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -525,7 +555,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
     patch:
       tags: [Doors]
-      summary: Update door settings (admin)
+      summary: Update door settings or replace its device (admin)
       description: Changes to `offlineMode`, `rssiThreshold` or `failMode` reach the device on its next sync.
       requestBody:
         required: true
@@ -544,10 +574,12 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
     delete:
       tags: [Doors]
-      summary: Decommission a door (admin)
-      description: Soft delete. Permissions on the door are disabled and the device key is invalidated.
+      summary: Disable a door (admin)
+      description: |
+        Soft delete. The door is set to `disabled`, its active device row is set to `revoked`
+        (`door_devices.device_status`), and credentials for the door are no longer issued. `bleId` is never reused.
       responses:
-        '204': { description: Decommissioned }
+        '204': { description: Disabled }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1252,10 +1284,14 @@ components:
     Role:
       type: string
       enum: [admin, user]
-      description: '[OPEN] Add `security_officer` (read-only dashboard) if the team wants it.'
+      description: |
+        Stored in `users.system_role`: API `user` = DB `member`, `admin` = `admin`. The API keeps `user`
+        because the SW-T6 tokens and the CE adapter already use it.
+        [OPEN] Add `security_officer` (read-only dashboard) if the team wants it.
     UserStatus:
       type: string
-      enum: [active, suspended, deactivated]
+      enum: [active, disabled]
+      description: Same values as `users.account_status` (SW-T3). `disabled` users get `USER_INACTIVE` from CE.
     Decision:
       type: string
       enum: [GRANTED, DENIED]
@@ -1305,10 +1341,24 @@ components:
       minimum: 1
       maximum: 4294967295
       readOnly: true
-      description: Immutable u32 assigned at creation; the id inside the BLE credential (OQ-3)
+      description: |
+        Short numeric id used inside the 80-byte BLE credential and the door advertisement, which have no
+        room for a UUID (OQ-3). Lifecycle:
+        - Assigned by the backend in the same transaction that creates the user (`POST /users`) or the door
+          (`POST /doors`). Clients never send it; it is read-only and never changes.
+        - Unique within its table: user ids and door ids are separate number spaces (user 5 and door 5 may
+          both exist). Unique per deployment, not across deployments.
+        - Never reused, also after a user or door is disabled, so old credentials and logs stay unambiguous.
+        - Always present, so it is available before any credential is issued; issuance looks it up from
+          the user's and door's rows.
+        - Range 1..4294967295.
+        - DB: `users.ble_id` and `doors.ble_id`, `BIGINT NOT NULL UNIQUE CHECK (ble_id BETWEEN 1 AND 4294967295)`,
+          filled from one sequence per table. BIGINT because PostgreSQL INTEGER is signed and stops at 2^31-1.
+          [OPEN] Added by the SW-T3 follow-up migration.
     DeviceId:
       type: string
       pattern: '^ACD-[0-9]{4}$'
+      description: Label of a physical access device (`door_devices.device_ref`)
       example: ACD-0001
     Timestamp:
       type: string
@@ -1377,9 +1427,7 @@ components:
       properties:
         fullName: { type: string, minLength: 1, maxLength: 120 }
         role: { $ref: '#/components/schemas/Role' }
-        status:
-          type: string
-          enum: [active, suspended]
+        status: { $ref: '#/components/schemas/UserStatus' }
         resetPhoneBinding:
           type: boolean
           description: Clears `phoneDeviceId` so the user can bind a new phone
@@ -1393,7 +1441,16 @@ components:
         bleId: { $ref: '#/components/schemas/BleId' }
         name: { type: string, example: Lab B-204 }
         location: { type: [string, 'null'], example: 'Building B, 2nd floor' }
-        deviceId: { $ref: '#/components/schemas/DeviceId' }
+        deviceId:
+          allOf:
+            - $ref: '#/components/schemas/DeviceId'
+          description: |
+            The door's current active device: `door_devices.device_ref` of the one row with
+            `device_status = 'active'` for this door. A door has at most one active device.
+            Replacing it (`PATCH /doors/{doorId}` with a new `deviceId`) sets the old row to `revoked` and adds a
+            new row; older rows stay in `door_devices` as history and the change is written to
+            `admin_audit_events`. The door keeps its `id`, `bleId` and permissions. [OPEN] A device history
+            route (`GET /doors/{doorId}/devices`) is not part of this version.
         bleLocalName:
           type: string
           description: BLE advertised name the app scans for. [OPEN] SW-T5/EEE-T3.
@@ -1414,7 +1471,10 @@ components:
           description: Behaviour on power loss. [OPEN] AD-T2 decides the default.
         status:
           type: string
-          enum: [active, disabled, decommissioned]
+          enum: [active, disabled, maintenance]
+          description: |
+            Same values as `doors.door_status` (SW-T3). Credentials are issued only for `active` doors;
+            `disabled` and `maintenance` doors get CE `DOOR_UNKNOWN` on issuance.
         connectivity:
           type: object
           readOnly: true
@@ -1446,7 +1506,11 @@ components:
         offlineMode: { type: string, enum: [enabled, disabled] }
         rssiThreshold: { type: integer, minimum: -100, maximum: 0 }
         failMode: { type: string, enum: [fail_secure, fail_safe] }
-        status: { type: string, enum: [active, disabled] }
+        status: { type: string, enum: [active, disabled, maintenance] }
+        deviceId:
+          allOf:
+            - $ref: '#/components/schemas/DeviceId'
+          description: Replace the door's active device (see `Door.deviceId`). The new device is provisioned with the same door key.
     MyDoor:
       type: object
       required: [doorId, name, bleLocalName, accessNow]
