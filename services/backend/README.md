@@ -10,16 +10,7 @@ The backend validates the app session, forwards the door challenge and request c
 
 ## Development commands
 
-From this directory:
-
-```sh
-npm install
-npm start
-npm test
-npm run lint
-```
-
-The health endpoint is available at `http://localhost:3000/health`.
+Backend build, test, and lint commands will be added when the Node.js project scaffold is created.
 
 ## Local database (draft)
 
