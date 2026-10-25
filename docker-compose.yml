@@ -5,7 +5,7 @@ services:
     env_file:
       - .env
     ports:
-      - "5432:5432"
+      - "55432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql
       - ./services/backend/migrations/0001_initial_schema.sql:/docker-entrypoint-initdb.d/01-initial-schema.sql:ro
