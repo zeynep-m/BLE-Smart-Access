@@ -6,6 +6,7 @@
 *.key
 *.p12
 *.pfx
+.expo/
 
 # Personal and local runtime data
 *.log
