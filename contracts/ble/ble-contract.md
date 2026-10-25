@@ -99,6 +99,19 @@ following shape:
 `state` is one of `ready`, `busy`, or `error`. A status message is informative
 only; it does not grant access or replace the unlock response.
 
+## Device identity and lifecycle
+
+- `device_ref` is the app-visible identifier for a physical BLE access device.
+- `device_ref` maps to the `device_ref` value of the door's current active
+  `door_devices` row. The internal `door_devices.device_id` UUID is
+  backend-only and is not sent over BLE.
+- The backend assigns `device_ref` during device provisioning. It is unique
+  and immutable for the lifetime of the device.
+- The mobile app reads and validates the device identifier before sending an
+  unlock request. Unknown or unregistered devices are rejected.
+- Device replacement revokes the previous device record and registers a new
+  device record; the previous identifier is not reused.
+
 ## Behavior
 
 1. The client scans for the service UUID and connects to the access point.
