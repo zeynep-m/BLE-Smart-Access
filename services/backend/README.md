@@ -32,7 +32,7 @@ docker compose up -d db
 
 This starts local PostgreSQL 18 on `localhost:5432`. The credentials in `.env.example` are for throwaway local development only. Do not use them for a shared or deployed database, and do not commit `.env`.
 
-The migrations are [0001_initial_schema.sql](migrations/0001_initial_schema.sql) and [0002_notifications.sql](migrations/0002_notifications.sql). Execute them against local development data only if you are not using the Compose initialization mount. Verify the result with:
+The migrations are [0001_initial_schema.sql](migrations/0001_initial_schema.sql), [0002_notifications.sql](migrations/0002_notifications.sql), and [0003_ble_ids_and_active_device.sql](migrations/0003_ble_ids_and_active_device.sql). The third migration is the SW-T3 follow-up required by the SW-T4 contract: it assigns immutable BLE IDs to users and doors and permits at most one active device per door. Execute them against local development data only if you are not using the Compose initialization mount. Verify the result with:
 
 ```sql
 SELECT table_name
