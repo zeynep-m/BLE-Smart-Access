@@ -7,5 +7,12 @@
     "start": "node src/server.js",
     "test": "node --test",
     "lint": "node --check src/server.js"
+  },
+  "dependencies": {
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.10"
   }
 }

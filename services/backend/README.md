@@ -4,6 +4,8 @@ Planned Node.js service with PostgreSQL persistence and the only public applicat
 
 The backend validates the app session, forwards the door challenge and request context to CE, and returns the CE decision/ticket to the app. Keep allow/deny rules and ticket issuance in one authoritative CE policy boundary; do not duplicate them in route handlers. The backend is the only component that should access the application database directly.
 
+The SW-T9 notification routes require a local `JWT_SECRET` and a bearer token whose `sub` claim is the authenticated user's UUID. Notifications are always scoped to that user. Notification creation is an internal service operation; clients cannot create notifications.
+
 ## Toolchain
 
 - Backend: Node.js with JavaScript; Node.js v24.21.0 and npm 11.19.0.
@@ -30,7 +32,15 @@ cp .env.example .env
 docker compose up -d db
 ```
 
-This starts local PostgreSQL 18 on `localhost:5432`. The credentials in `.env.example` are for throwaway local development only. Do not use them for a shared or deployed database, and do not commit `.env`.
+This starts local PostgreSQL 18 in Docker. The database listens on port `5432`
+inside the container and is published as `localhost:55432` on the host. The
+separate host port avoids conflicts with another PostgreSQL installation on
+macOS. The backend's `POSTGRES_HOST` and `POSTGRES_PORT` should therefore be
+`127.0.0.1` and `55432` when the backend runs directly on the host. Services
+running inside the Compose network should use `db:5432`.
+
+The credentials in `.env.example` are for throwaway local development only. Do
+not use them for a shared or deployed database, and do not commit `.env`.
 
 The migrations are [0001_initial_schema.sql](migrations/0001_initial_schema.sql), [0002_notifications.sql](migrations/0002_notifications.sql), and [0003_ble_ids_and_active_device.sql](migrations/0003_ble_ids_and_active_device.sql). The third migration is the SW-T3 follow-up required by the SW-T4 contract: it assigns immutable BLE IDs to users and doors and permits at most one active device per door. Execute them against local development data only if you are not using the Compose initialization mount. Verify the result with:
 
@@ -41,4 +51,12 @@ WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 ```
 
-The SW-T9 notification migration adds storage for recipient-scoped, read-state notifications. API routes and payloads remain governed by the SW-T4 contract. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`.
+The SW-T9 notification migration adds storage for recipient-scoped, read-state notifications. API routes and payloads remain governed by the SW-T4 contract. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`. If the database password in `.env` changes after the database has been initialized, recreate the local volume with `docker compose down -v` before starting it again.
+
+The notification endpoints are:
+
+- `GET /api/v1/me/notifications?limit=50&cursor=...&unread=true`
+- `POST /api/v1/me/notifications/:notificationId/read`
+- `POST /api/v1/me/notifications/read`
+
+They return the SW-T4 notification shapes and use cursor pagination. Shared or demo deployments must use HTTPS; the local development server uses plain HTTP.
