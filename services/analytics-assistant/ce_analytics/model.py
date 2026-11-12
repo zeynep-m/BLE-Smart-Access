@@ -15,6 +15,22 @@ from sklearn.preprocessing import StandardScaler
 from .features import FEATURES, build_features
 
 
+MODEL_VERSION = "iforest-1"
+SUSPICIOUS, ANOMALOUS = 0.5, 0.8       # risk thresholds for the contract's label enum
+FACTOR_TEXT = {
+    "hour_sin": "unusual time of day", "hour_cos": "unusual time of day", "is_weekend": "weekend activity",
+    "is_denied": "access was denied", "is_security_reason": "security-related denial reason",
+    "is_policy_reason": "policy denial", "door_familiarity": "door rarely used by this user",
+    "hour_deviation": "far from the user's usual hour", "denials_10min": "many denials within 10 minutes",
+    "events_2min": "burst of events within 2 minutes", "doors_2min": "several doors within 2 minutes",
+    "log_gap_s": "unusual gap since previous event", "rssi": "unusual signal strength",
+}
+
+
+def label_for(risk: float) -> str:
+    return "anomalous" if risk >= ANOMALOUS else "suspicious" if risk >= SUSPICIOUS else "normal"
+
+
 @dataclass
 class RiskModel:
     contamination: float = 0.05     # expected share of unusual events; a prior, not tuned on labels
@@ -36,5 +52,16 @@ class RiskModel:
         flagged = self.forest.predict(z) == -1
         lo, hi = np.percentile(raw, [1, 99])
         risk = np.clip((raw - lo) / max(hi - lo, 1e-9), 0, 1)
+        absz = np.abs(z)
+        order = np.argsort(-absz, axis=1)[:, :3]
+        factors = []
+        for i in range(len(z)):
+            names = []
+            for j in order[i]:
+                text = FACTOR_TEXT[FEATURES[j]]
+                if absz[i, j] >= 1.5 and text not in names:
+                    names.append(text)
+            factors.append(names)
         return pd.DataFrame({"event_id": logs.loc[f.index, "event_id"].to_numpy(),
-                             "risk": risk.round(3), "flagged": flagged}, index=f.index)
+                             "risk": risk.round(3), "flagged": flagged,
+                             "risk_label": [label_for(r) for r in risk], "top_factors": factors}, index=f.index)

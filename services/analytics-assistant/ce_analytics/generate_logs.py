@@ -1,7 +1,7 @@
 """Synthetic access logs with labelled anomalies.
 
 Stands in for real door logs until the system is deployed. The schema is the
-analytics frame (see sources.py), i.e. access_events after from_access_events(),
+analytics frame (see sources.py), i.e. AccessLog objects after from_access_logs(),
 plus the two label columns, which real data will not have. Identifiers are
 UUIDs in the synthetic namespace of database/seed.sql.
 
@@ -80,7 +80,7 @@ def anomalies(rng, people: list[Person], day: datetime) -> list[dict]:
     out = []
     for _ in range(int(rng.integers(1, 4))):
         p = people[int(rng.integers(len(people)))]
-        kind = rng.choice(["off_hours", "unusual_door", "denial_burst", "rapid_hopping"])
+        kind = rng.choice(["off_hours", "unusual_door", "denial_burst", "rapid_hopping", "late_single", "single_probe"])
         base = day + timedelta(hours=float(rng.uniform(9, 17)))
         if kind == "off_hours":
             t = day + timedelta(hours=float(rng.uniform(1, 5)))
@@ -98,6 +98,12 @@ def anomalies(rng, people: list[Person], day: datetime) -> list[dict]:
             for k in range(int(rng.integers(4, 8))):
                 out.append(row(base + timedelta(seconds=float(rng.uniform(5, 15)) * k), p.user_id, door, "DENIED",
                                str(rng.choice(SECURITY_REASONS)), rng.normal(-60, 8), 1, kind))
+        elif kind == "late_single":  # subtle: one granted entry a few hours outside the person's habit
+            t = day + timedelta(hours=float(rng.choice([6.0, 6.5, 20.5, 21.5])))
+            out.append(row(t, p.user_id, str(rng.choice(p.home_doors)), "GRANTED", "OK", rng.normal(-55, 6), 1, kind))
+        elif kind == "single_probe":  # subtle: one denied try at a door that is not theirs, daytime
+            door = str(rng.choice([d for d in DOORS if d not in p.home_doors]))
+            out.append(row(base, p.user_id, door, "DENIED", "NO_PERMISSION", rng.normal(-55, 6), 1, kind))
         else:  # rapid_hopping: one identity at several doors within a minute
             doors = rng.choice(DOORS, size=3, replace=False)
             for k, door in enumerate(doors):

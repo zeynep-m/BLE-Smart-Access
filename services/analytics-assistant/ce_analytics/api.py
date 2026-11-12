@@ -13,25 +13,27 @@ from __future__ import annotations
 import hmac
 import os
 import time
+import uuid
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .assistant import Assistant, KeywordRouter
-from .model import RiskModel
-from .sources import FrameSource, LogSource, RestSource, from_access_events
+from .model import MODEL_VERSION, RiskModel
+from .sources import FrameSource, LogSource, RestSource, from_access_logs
 
 DEV_INTERNAL_TOKEN = "dev-internal-token"
 
 
 class ScoreRequest(BaseModel):
-    events: list[dict] = Field(default_factory=list)   # access_events rows; empty = pull from the backend
+    events: list[dict] = Field(default_factory=list)   # AccessLog objects; empty = pull from the backend
     contamination: float = Field(default=0.05, gt=0, lt=0.5)
 
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+    conversationId: str | None = Field(default=None, max_length=100)
     role: Literal["admin", "security"]                 # resolved by the backend from the JWT, never by the user
     events: list[dict] = Field(default_factory=list)
 
@@ -52,11 +54,12 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
 
     def events_source(rows: list[dict]) -> LogSource:
         if rows:
-            return FrameSource(from_access_events(rows), state["risk"])
+            return FrameSource(from_access_logs(rows), state["risk"])
         if source is not None:
             return source
         if backend_url:
-            return RestSource(backend_url, backend_token)
+            return RestSource(backend_url, backend_token, client_id=os.environ.get("CE_CLIENT_ID", "ce-risk"),
+                              client_secret=os.environ.get("CE_CLIENT_SECRET", ""))
         raise HTTPException(status_code=400, detail="no events given and CE_BACKEND_URL is not configured")
 
     @app.get("/healthz")
@@ -73,9 +76,11 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
         t0 = time.perf_counter()
         scored = RiskModel(contamination=req.contamination).fit(df).score(df)
         state["risk"] = scored
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         return {"events": len(df), "flagged": int(scored.flagged.sum()),
                 "seconds": round(time.perf_counter() - t0, 3),
-                "scores": [{"event_id": str(r.event_id), "risk": float(r.risk), "flagged": bool(r.flagged)}
+                "scores": [{"logId": str(r.event_id), "score": float(r.risk), "label": r.risk_label,
+                            "topFactors": list(r.top_factors), "scoredAt": now, "modelVersion": MODEL_VERSION}
                            for r in scored.itertuples()]}
 
     @app.post("/internal/v1/assistant/ask", dependencies=[Depends(require_internal)])
@@ -84,8 +89,9 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
         if getattr(src, "risk", None) is None:
             src.risk = state["risk"]
         ans = Assistant(KeywordRouter(), src, role=req.role).ask(req.question)
-        return {"answer": ans.text, "function": ans.function, "arguments": ans.args,
-                "result": ans.result, "grounded": ans.grounded}
+        return {"answer": ans.text, "conversationId": req.conversationId or uuid.uuid4().hex,
+                "functionsUsed": [ans.function] if ans.function else [], "data": ans.result,
+                "grounded": ans.grounded}
 
     return app
 
