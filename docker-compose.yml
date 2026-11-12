@@ -5,11 +5,13 @@ services:
     env_file:
       - .env
     ports:
-      - "5432:5432"
+      - "55432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql
       - ./services/backend/migrations/0001_initial_schema.sql:/docker-entrypoint-initdb.d/01-initial-schema.sql:ro
-      - ./database/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./services/backend/migrations/0002_notifications.sql:/docker-entrypoint-initdb.d/02-notifications.sql:ro
+      - ./services/backend/migrations/0003_ble_ids_and_active_device.sql:/docker-entrypoint-initdb.d/03-ble-ids-and-active-device.sql:ro
+      - ./database/seed.sql:/docker-entrypoint-initdb.d/04-seed.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
