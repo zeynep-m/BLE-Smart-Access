@@ -1,0 +1,35 @@
+# CE test plan: report targets mapped to tests
+
+| Target (report Section 7.2 / CE WBS) | Where it is tested | Status |
+|---|---|---|
+| **Authentication** | | |
+| Replay resistance: 0 successful entries over ≥ 50 replays (in window, after expiry, after rotation, other door) | `services/security/tests/test_door.py::test_replay_suite_zero_successful_replays_in_50_cases` | ✅ simulator · repeat on hardware (CE-T21) |
+| Every door check rejects with its own reason | `test_door.py`, `firmware/esp32-c3/host_test` (54 steps; C agrees with Python step by step) | ✅ |
+| Crypto timing on the ESP32-C3 | needs the board | ⏳ CE-T12 |
+| Proximity: ≥ 95 % accepted at the intended distance, ≥ 95 % rejected at 2× | threshold logic tested; calibration needs the board | ⏳ CE-T12 (OQ-9) |
+| **Policy** | | |
+| Decision and reason code for every request | `services/security/tests/test_policy.py` | ✅ |
+| 60 s credential, door-bound | `test_policy.py`, `test_door.py::test_freshness_window...` | ✅ |
+| One outstanding credential per user | `test_policy.py`, `tests/integration/.../test_access_flow.py` | ✅ (OQ-1) |
+| CE latency < 500 ms | well under 10 ms per check locally; measure in the integrated system | ⏳ CE-T24 |
+| **Offline / sync** | | |
+| No access records lost across 20 disconnect/reconnect cycles, ≥ 10 events each, ≥ 5 power cuts | `services/security/tests/test_sync.py::test_reconciliation...` (also lost acks) | ✅ simulator · repeat on hardware (CE-T22) |
+| Revocation reaches the door, survives reboot, rejects rollback | `test_sync.py`, `test_access_flow.py` | ✅ |
+| Hybrid policy: offline events flagged, `deny` doors refuse when offline | `test_door.py`, `test_access_flow.py` | ✅ |
+| **Risk & assistant** | | |
+| Detection ≥ 85 %, false positives ≤ 10 % | `python -m ce_analytics.evaluate` | ⚠️ passes (100 % / 3.5 %), but the synthetic anomalies are too easy; make them subtler |
+| 10,000 records scored < 30 s | `python -m ce_analytics.evaluate` | ✅ (~0.4 s) |
+| No unsupported or fabricated answers | `services/analytics-assistant/tests` | ✅ |
+
+## Run everything (from the repository root)
+
+```sh
+pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
+python -m pytest services/security/tests                 # 74 unit tests
+python -m pytest services/analytics-assistant/tests      # 8 tests
+python -m pytest tests/integration/ce_access_flow        # 8 end-to-end tests
+python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
+python tests/integration/ce_access_flow/demo.py
+python tests/integration/ce_access_flow/trace.py 5
+cd services/analytics-assistant && python -m ce_analytics.evaluate
+```
