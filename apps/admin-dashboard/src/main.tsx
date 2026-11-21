@@ -68,7 +68,49 @@ const initialAccessRecords: AccessRecord[] = [
   { id: "E-000808", timestamp: "2026-11-20 21:58:03", userId: "U-1045", doorId: "D-104", result: "Granted" },
 ];
 
+function LoginScreen({ onLogin }: { onLogin: () => void }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    setError("");
+    if (!email.trim() || !password) {
+      setError("Enter your email and password.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    setLoading(true);
+    window.setTimeout(() => {
+      setLoading(false);
+      onLogin();
+    }, 700);
+  };
+
+  return (
+    <main className="login-screen">
+      <form className="login-card" onSubmit={submit} noValidate>
+        <div className="login-brand"><span className="brand-mark">B</span><span>BLE Smart Access</span></div>
+        <h1>Administrator sign in</h1>
+        <p className="login-subtitle">Enter your account details to continue.</p>
+        <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(error)} /></label>
+        <label>Password<div className="password-field"><input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="••••••••" /><button type="button" onClick={() => setShowPassword((value) => !value)}>{showPassword ? "Hide" : "Show"}</button></div></label>
+        {error && <div className="login-error" role="alert">{error}</div>}
+        <button className="primary-button login-button" type="submit" disabled={loading}>{loading ? "Signing in…" : "Log in"}</button>
+      </form>
+    </main>
+  );
+}
+
 function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+
   const [users, setUsers] = useState(initialUsers);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"All" | UserStatus>("All");
@@ -122,6 +164,10 @@ function App() {
     }
     setFormMode(null);
   };
+
+  if (!isAuthenticated) {
+    return <LoginScreen onLogin={() => setIsAuthenticated(true)} />;
+  }
 
   const deactivateUser = () => {
     if (!deactivatingUser) return;
