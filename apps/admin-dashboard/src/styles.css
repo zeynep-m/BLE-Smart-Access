@@ -74,6 +74,27 @@ td .department { color: #9CA3AF; font-size: 12px; margin-top: 3px; }
 .permission-summary strong { color: #A78BFA; }
 .permission-summary p { margin: 8px 0 0; line-height: 1.6; }
 .permission-error { display: block; margin-top: 12px; }
+.records-layout { max-width: 1180px; }
+.records-toolbar { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) auto auto; align-items: end; gap: 10px; margin-bottom: 12px; }
+.records-toolbar label { display: grid; gap: 7px; color: #9CA3AF; font-size: 12px; }
+.records-toolbar select, .records-toolbar input { width: 100%; }
+.filter-apply { margin-bottom: 0; }
+.records-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; }
+.records-grid > .table-wrap { min-width: 0; }
+.selected-row { background: rgba(124,58,237,.09); }
+.detail-button { min-height: 40px; border: 1px solid #2A2438; border-radius: 9px; background: #181423; color: #A78BFA; padding: 0 10px; }
+.record-result { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 6px 9px; font-size: 12px; font-weight: 800; }
+.record-result.granted { background: #12372E; color: #34D399; }
+.record-result.denied { background: #4A1F2B; color: #F87171; }
+.record-detail { border: 1px solid #2A2438; border-radius: 14px; background: #181423; padding: 16px; }
+.detail-header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #2A2438; padding-bottom: 10px; }
+.detail-header p { margin: 0; font-weight: 800; }
+.detail-header button { width: 40px; height: 40px; border: 1px solid #2A2438; border-radius: 9px; background: #0E0B16; color: #E5E7EB; }
+.record-detail dl { margin: 12px 0; }
+.record-detail dl div { display: grid; gap: 5px; border-bottom: 1px solid #2A2438; padding: 10px 0; }
+.record-detail dt { color: #9CA3AF; font-size: 12px; }
+.record-detail dd { margin: 0; font-size: 13px; }
+.read-only-note { color: #9CA3AF; font-size: 12px; line-height: 1.5; }
 .empty-state button { min-height: 40px; margin-top: 8px; border: 1px solid #2A2438; border-radius: 9px; background: #181423; color: #A78BFA; }
 .table-footer { display: flex; justify-content: space-between; color: #9CA3AF; font-size: 12px; padding: 12px 4px; }
 .modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(14, 11, 22, .78); }
@@ -110,5 +131,7 @@ td .department { color: #9CA3AF; font-size: 12px; margin-top: 3px; }
   .search-field { max-width: none; }
   .form-grid { grid-template-columns: 1fr; }
   .permission-toolbar { grid-template-columns: 1fr; }
+  .records-toolbar { grid-template-columns: 1fr 1fr; }
+  .records-grid { grid-template-columns: 1fr; }
   .form-grid label:first-child, .form-grid label:nth-child(5) { grid-column: auto; }
 }

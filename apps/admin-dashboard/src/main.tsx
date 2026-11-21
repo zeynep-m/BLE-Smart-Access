@@ -1,4 +1,4 @@
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { dashboardTitle } from "./config";
@@ -50,6 +50,24 @@ const initialPermissions: Permission[] = [
   { id: "P-003", userId: "U-1044", doorId: "D-017", validFrom: "2026-10-01 08:00", validUntil: "2026-10-31 18:00", status: "Expired" },
 ];
 
+type AccessResult = "Granted" | "Denied";
+
+type AccessRecord = {
+  id: string;
+  timestamp: string;
+  userId: string;
+  doorId: string;
+  result: AccessResult;
+};
+
+const initialAccessRecords: AccessRecord[] = [
+  { id: "E-000812", timestamp: "2026-11-20 22:41:07", userId: "U-1042", doorId: "D-104", result: "Granted" },
+  { id: "E-000811", timestamp: "2026-11-20 22:38:52", userId: "U-1043", doorId: "D-210", result: "Denied" },
+  { id: "E-000810", timestamp: "2026-11-20 22:30:15", userId: "U-1044", doorId: "D-017", result: "Granted" },
+  { id: "E-000809", timestamp: "2026-11-20 22:12:44", userId: "U-1042", doorId: "D-104", result: "Denied" },
+  { id: "E-000808", timestamp: "2026-11-20 21:58:03", userId: "U-1045", doorId: "D-104", result: "Granted" },
+];
+
 function App() {
   const [users, setUsers] = useState(initialUsers);
   const [search, setSearch] = useState("");
@@ -58,10 +76,25 @@ function App() {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [deactivatingUser, setDeactivatingUser] = useState<User | null>(null);
   const [toast, setToast] = useState("");
-  const [activePage, setActivePage] = useState<"users" | "permissions">("users");
+  const [activePage, setActivePage] = useState<"users" | "permissions" | "records">(() => {
+    const hash = window.location.hash;
+    if (hash === "#permissions") return "permissions";
+    if (hash === "#records") return "records";
+    return "users";
+  });
   const [permissions, setPermissions] = useState(initialPermissions);
   const [permissionFormOpen, setPermissionFormOpen] = useState(false);
   const [revokingPermission, setRevokingPermission] = useState<Permission | null>(null);
+
+  useEffect(() => {
+    const updatePageFromHash = () => {
+      if (window.location.hash === "#permissions") setActivePage("permissions");
+      else if (window.location.hash === "#records") setActivePage("records");
+      else setActivePage("users");
+    };
+    window.addEventListener("hashchange", updatePageFromHash);
+    return () => window.removeEventListener("hashchange", updatePageFromHash);
+  }, []);
 
   const filteredUsers = users.filter((user) => {
     const matchesSearch = `${user.name} ${user.id} ${user.email}`.toLowerCase().includes(search.toLowerCase());
@@ -106,7 +139,7 @@ function App() {
           <a className={activePage === "users" ? "active" : ""} href="#users" aria-current={activePage === "users" ? "page" : undefined} onClick={() => setActivePage("users")}>Users</a>
           <a href="#doors">Doors</a>
           <a className={activePage === "permissions" ? "active" : ""} href="#permissions" aria-current={activePage === "permissions" ? "page" : undefined} onClick={() => setActivePage("permissions")}>Access Permissions</a>
-          <a href="#records">Access Records</a>
+          <a className={activePage === "records" ? "active" : ""} href="#records" aria-current={activePage === "records" ? "page" : undefined} onClick={() => setActivePage("records")}>Access Records</a>
         </nav>
         <div className="sidebar-footer">
           <a className="help-link" href="#help">Help</a>
@@ -120,7 +153,7 @@ function App() {
 
       <div className="workspace">
         <header className="topbar">
-          <div><span className="breadcrumb">Home / {activePage === "users" ? "Users" : "Access Permissions"}</span><h1>{activePage === "users" ? "Users" : "Access Permissions"}</h1></div>
+          <div><span className="breadcrumb">Home / {activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</span><h1>{activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</h1></div>
           <span className="role-chip">Administrator</span>
         </header>
 
@@ -162,7 +195,7 @@ function App() {
             </div>
             <footer className="table-footer"><span>Showing {filteredUsers.length} of {users.length} users</span><span>1 of 1</span></footer>
           </main>
-        ) : (
+        ) : activePage === "permissions" ? (
           <PermissionsView
             users={users}
             doors={initialDoors}
@@ -170,6 +203,8 @@ function App() {
             onAssign={() => setPermissionFormOpen(true)}
             onRevoke={setRevokingPermission}
           />
+        ) : (
+          <AccessRecordsView users={users} doors={initialDoors} records={initialAccessRecords} />
         )}
       </div>
 
@@ -191,6 +226,87 @@ function App() {
       {revokingPermission && <ConfirmDialog title="Revoke access?" description={`This permission for ${users.find((user) => user.id === revokingPermission.userId)?.name ?? "the user"} to open ${revokingPermission.doorId} will be revoked. Past access records are kept.`} confirmLabel="Revoke access" onCancel={() => setRevokingPermission(null)} onConfirm={() => { setPermissions((current) => current.map((permission) => permission.id === revokingPermission.id ? { ...permission, status: "Revoked" } : permission)); setRevokingPermission(null); setToast("Permission revoked."); }} />}
       {toast && <button className="toast" type="button" onClick={() => setToast("")} aria-live="polite">✓ {toast}</button>}
     </div>
+  );
+}
+
+function AccessRecordsView({ users, doors, records }: { users: User[]; doors: Door[]; records: AccessRecord[] }) {
+  const [userFilter, setUserFilter] = useState("All");
+  const [doorFilter, setDoorFilter] = useState("All");
+  const [resultFilter, setResultFilter] = useState<"All" | AccessResult>("All");
+  const [dateFilter, setDateFilter] = useState("2026-11-20");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const filtered = records
+    .filter((record) => userFilter === "All" || record.userId === userFilter)
+    .filter((record) => doorFilter === "All" || record.doorId === doorFilter)
+    .filter((record) => resultFilter === "All" || record.result === resultFilter)
+    .filter((record) => record.timestamp.startsWith(dateFilter))
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+  const selected = filtered.find((record) => record.id === selectedId) ?? null;
+
+  const resetFilters = () => {
+    setUserFilter("All");
+    setDoorFilter("All");
+    setResultFilter("All");
+    setDateFilter("2026-11-20");
+  };
+
+  return (
+    <main className="content records-layout">
+      <section className="page-heading">
+        <div><p className="eyebrow">ACCESS MONITORING</p><h2>Access Records</h2></div>
+        <button className="secondary-button" type="button">Export</button>
+      </section>
+
+      <section className="records-toolbar" aria-label="Access record filters">
+        <label>User<select value={userFilter} onChange={(event) => setUserFilter(event.target.value)}><option>All</option>{users.map((user) => <option key={user.id} value={user.id}>{user.name} ({user.id})</option>)}</select></label>
+        <label>Door<select value={doorFilter} onChange={(event) => setDoorFilter(event.target.value)}><option>All</option>{doors.map((door) => <option key={door.id} value={door.id}>{door.name} ({door.id})</option>)}</select></label>
+        <label>Date<input type="date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} /></label>
+        <label>Result<select value={resultFilter} onChange={(event) => setResultFilter(event.target.value as "All" | AccessResult)}><option>All</option><option>Granted</option><option>Denied</option></select></label>
+        <button className="primary-button filter-apply" type="button">Apply</button>
+        <button className="secondary-button" type="button" onClick={resetFilters}>Reset</button>
+      </section>
+
+      <div className="records-grid">
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Timestamp</th><th>User</th><th>Door</th><th>Result</th><th></th></tr></thead>
+            <tbody>
+              {filtered.map((record) => {
+                const user = users.find((item) => item.id === record.userId);
+                const door = doors.find((item) => item.id === record.doorId);
+                return (
+                  <tr key={record.id} className={selectedId === record.id ? "selected-row" : ""}>
+                    <td className="mono">{record.timestamp}</td>
+                    <td><strong>{user?.name}</strong><span className="department mono">{record.userId}</span></td>
+                    <td><strong>{door?.name}</strong><span className="department mono">{record.doorId}</span></td>
+                    <td><span className={`record-result ${record.result.toLowerCase()}`}><span aria-hidden="true">●</span>{record.result}</span></td>
+                    <td><button className="detail-button" type="button" onClick={() => setSelectedId(record.id)}>Details</button></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {filtered.length === 0 && <div className="empty-state"><strong>No access records match your filters</strong><span>Try a wider date range or reset the filters.</span><button type="button" onClick={resetFilters}>Reset filters</button></div>}
+        </div>
+
+        {selected && (
+          <aside className="record-detail" aria-label="Access record details">
+            <div className="detail-header"><p>Record details</p><button type="button" aria-label="Close details" onClick={() => setSelectedId(null)}>×</button></div>
+            <dl>
+              <div><dt>Record ID</dt><dd className="mono">{selected.id}</dd></div>
+              <div><dt>User</dt><dd>{users.find((user) => user.id === selected.userId)?.name} ({selected.userId})</dd></div>
+              <div><dt>Door</dt><dd>{doors.find((door) => door.id === selected.doorId)?.name} ({selected.doorId})</dd></div>
+              <div><dt>Time</dt><dd className="mono">{selected.timestamp}</dd></div>
+              <div><dt>Result</dt><dd><span className={`record-result ${selected.result.toLowerCase()}`}><span aria-hidden="true">●</span>{selected.result}</span></dd></div>
+            </dl>
+            <p className="read-only-note">Read only. Records cannot be edited.</p>
+          </aside>
+        )}
+      </div>
+      <footer className="table-footer"><span>Showing {filtered.length} of {records.length} records</span><span>Newest first</span></footer>
+    </main>
   );
 }
 
