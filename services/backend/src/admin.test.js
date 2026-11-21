@@ -246,9 +246,13 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
         `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
            expires_at, policy_version, key_id) VALUES ($1, $2, $3, $4, '\\x00', now(), now() + interval '1 minute', 1, 'k')`,
         [credentialId, memberId, doorId, deviceId]);
+      const version = async () =>
+        Number((await pool.query("SELECT policy_version FROM door_devices WHERE device_id = $1", [deviceId])).rows[0].policy_version);
+      const before = await version();
       assert.equal((await call("DELETE", `/api/v1/permissions/${permission.id}`)).status, 204);
       const { rows } = await pool.query("SELECT credential_status FROM credential_issuances WHERE credential_id = $1", [credentialId]);
       assert.equal(rows[0].credential_status, "revoked");
+      assert.equal(await version(), before + 1, "door gets a new revocation-list version");
       assert.equal((await call("GET", `/api/v1/permissions/${permission.id}`)).status, 404);
       assert.equal((await call("DELETE", `/api/v1/permissions/${permission.id}`)).status, 404);
       const again = await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId } });

@@ -1,0 +1,180 @@
+// Door (ESP32-C3) endpoints, SW-T35 + CE-T13 (contracts/offline-sync):
+//   POST /api/v1/doors/{doorId}/logs          door uploads its queued access records (signed batch)
+//   GET  /api/v1/doors/{doorId}/revocations   door pulls its signed revocation list (?nonce=<32 hex>)
+// The door has no JWT. Batches are authenticated by X-CE-Tag, which the CE security service verifies;
+// revocation lists are signed by the CE service and bound to the door's fresh nonce.
+// {doorId} is the door UUID (what the door signs); the numeric bleId is accepted too.
+import { ApiError, notFound, validationFailed } from "../auth/errors.js";
+import { sendError, sendJson } from "../auth/http.js";
+import { CeError, ceUnavailable, createCeClient } from "../ce/client.js";
+import { inTransaction } from "../lib/db.js";
+import { isUuid } from "../lib/query.js";
+
+const MAX_BATCH_BYTES = 64 * 1024;
+const MAX_REVOKED_USERS = 256; // limit of the door's list (contracts/offline-sync)
+const REVOCATION_WINDOW = "24 hours"; // credentials live 60 s, doors count as offline after 10 min
+const TAG = /^[0-9a-f]{64}$/;
+const NONCE = /^[0-9a-f]{32}$/;
+const ROUTE = /^\/api\/v1\/doors\/([^/]+)\/(logs|revocations)\/?$/;
+
+const badTag = () => new ApiError(401, "UNAUTHORIZED", "Batch signature is missing or invalid");
+
+async function readRaw(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BATCH_BYTES) throw new ApiError(413, "VALIDATION_FAILED", "Batch is too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// A door is served only while it has an active device. A revoked device gets 404, like an unknown door.
+async function findActiveDevice(db, doorRef) {
+  const byUuid = isUuid(doorRef);
+  if (!byUuid && !/^[0-9]{1,15}$/.test(doorRef)) throw notFound("Door not found");
+  const { rows } = await db.query(
+    `SELECT d.door_id, dev.device_id, dev.policy_version
+     FROM doors d JOIN door_devices dev ON dev.door_id = d.door_id AND dev.device_status = 'active'
+     WHERE ${byUuid ? "d.door_id = $1::uuid" : "(to_jsonb(d) ->> 'ble_id') = $1"}`,
+    [doorRef],
+  );
+  if (!rows[0]) throw notFound("Door not found");
+  return rows[0];
+}
+
+function mapCeError(error) {
+  if (!(error instanceof CeError)) return error;
+  if (error.status === 401) return badTag();
+  if (error.status === 400 || error.status === 422) {
+    return validationFailed([{ field: "body", issue: error.body?.error ?? "batch rejected by the security service" }]);
+  }
+  return ceUnavailable();
+}
+
+const EVENT_COLUMNS = [
+  "event_id", "door_id", "device_id", "device_sequence", "user_id", "credential_ref", "decision", "reason_code",
+  "occurred_at_device", "time_source", "rssi_dbm", "offline_review_required", "device_boot_id",
+];
+
+export function createDeviceHandlers({ pool, ce }) {
+  return {
+    async uploadLogs({ doorRef, request }) {
+      const tag = request.headers["x-ce-tag"];
+      const body = await readRaw(request);
+      const device = await findActiveDevice(pool, doorRef);
+      if (typeof tag !== "string" || !TAG.test(tag)) throw badTag();
+      const receivedAt = new Date().toISOString();
+      const verified = await ce
+        .verifyLogBatch({ doorId: device.door_id, deviceId: device.device_id, body, tag, receivedAt })
+        .catch((error) => {
+          throw mapCeError(error);
+        });
+      const events = verified?.events ?? [];
+      for (const event of events) {
+        // The CE service builds the rows; make sure they belong to this door before storing them.
+        if (event.door_id !== device.door_id || event.device_id !== device.device_id) {
+          throw new Error("CE returned an event for another door");
+        }
+      }
+
+      const accepted = await inTransaction(pool, async (client) => {
+        let inserted = 0;
+        for (const event of events) {
+          const { rows } = await client.query(
+            `INSERT INTO access_events (${EVENT_COLUMNS.join(", ")}, received_at_server)
+             VALUES (${EVENT_COLUMNS.map((_, i) => `$${i + 1}`).join(", ")}, $${EVENT_COLUMNS.length + 1})
+             ON CONFLICT DO NOTHING RETURNING event_id`,
+            [...EVENT_COLUMNS.map((c) => event[c] ?? null), receivedAt],
+          );
+          if (!rows[0]) continue;
+          inserted += 1;
+          // A granted event tells us the door used the credential (ce-schema-requests: 'consumed').
+          if (event.decision === "granted" && event.credential_ref) {
+            await client.query(
+              `UPDATE credential_issuances SET credential_status = 'consumed', consumed_at = $2
+               WHERE credential_id = $1 AND credential_status IN ('issued', 'expired')`,
+              [event.credential_ref, event.occurred_at_device],
+            );
+          }
+        }
+        await client.query(
+          `UPDATE door_devices SET last_sync_at = $2, last_event_sequence = GREATEST(last_event_sequence, $3)
+           WHERE device_id = $1`,
+          [device.device_id, receivedAt, verified.ack_up_to ?? 0],
+        );
+        return inserted;
+      });
+
+      // Snake case on purpose: this is the door's format (contracts/offline-sync).
+      return {
+        body: { ack_up_to: verified.ack_up_to ?? 0, accepted, duplicates: events.length - accepted },
+      };
+    },
+
+    async revocations({ doorRef, query }) {
+      const nonce = query.get("nonce");
+      if (typeof nonce !== "string" || !NONCE.test(nonce)) {
+        throw validationFailed([{ field: "nonce", issue: "must be 32 lower-case hex characters" }]);
+      }
+      const device = await findActiveDevice(pool, doorRef);
+      // Users with a grant on this door who were disabled, or whose grant here was revoked, recently.
+      const { rows } = await pool.query(
+        `SELECT user_id::text FROM (
+           SELECT g.user_id,
+                  max(GREATEST(
+                    CASE WHEN u.account_status <> 'active' THEN u.updated_at END,
+                    CASE WHEN g.grant_status = 'revoked' THEN g.revoked_at END)) AS changed_at
+           FROM access_grants g JOIN users u ON u.user_id = g.user_id
+           WHERE g.door_id = $1
+             AND ((u.account_status <> 'active' AND u.updated_at > now() - $2::interval)
+               OR (g.grant_status = 'revoked' AND g.revoked_at > now() - $2::interval))
+           GROUP BY g.user_id
+         ) recent ORDER BY changed_at DESC LIMIT ${MAX_REVOKED_USERS}`,
+        [device.door_id, REVOCATION_WINDOW],
+      );
+      const userIds = rows.map((r) => r.user_id).sort();
+      const signed = await ce
+        .signRevocationList({ doorId: device.door_id, version: Number(device.policy_version), userIds, nonce })
+        .catch((error) => {
+          throw mapCeError(error);
+        });
+      await pool.query("UPDATE door_devices SET last_sync_at = now() WHERE device_id = $1", [device.device_id]);
+      return { raw: signed.body, headers: { "x-ce-tag": signed.tag } };
+    },
+  };
+}
+
+export function createDeviceRoutes({ pool, ce = createCeClient() }) {
+  const handlers = createDeviceHandlers({ pool, ce });
+  return async function handleDeviceRoute(request, response) {
+    const url = new URL(request.url, "http://localhost");
+    const match = ROUTE.exec(url.pathname);
+    if (!match) return false;
+    const [, doorRef, kind] = match;
+    const handler = { "POST logs": handlers.uploadLogs, "GET revocations": handlers.revocations }[
+      `${request.method} ${kind}`
+    ];
+    if (!handler) return false;
+    try {
+      let ref;
+      try {
+        ref = decodeURIComponent(doorRef);
+      } catch {
+        throw notFound("Door not found");
+      }
+      const result = await handler({ doorRef: ref, request, query: url.searchParams });
+      if (result.raw !== undefined) {
+        // The tag covers these exact bytes, so they are sent unchanged.
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...result.headers });
+        response.end(result.raw);
+      } else {
+        sendJson(response, 200, result.body);
+      }
+    } catch (error) {
+      sendError(response, error);
+    }
+    return true;
+  };
+}

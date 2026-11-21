@@ -236,6 +236,11 @@ export function createPermissionHandlers({ pool }) {
            WHERE user_id = $1 AND door_id = $2 AND credential_status = 'issued'`,
           [current.user_id, current.door_id],
         );
+        // New revocation-list version for the door, so it picks up this user (contracts/credentials).
+        await client.query(
+          "UPDATE door_devices SET policy_version = policy_version + 1 WHERE door_id = $1 AND device_status = 'active'",
+          [current.door_id],
+        );
         await audit(client, actor, "permission.revoke", id, {});
       });
       return { status: 204 };
