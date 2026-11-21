@@ -4,6 +4,7 @@ import "./styles.css";
 import { dashboardTitle } from "./config";
 
 type UserStatus = "Active" | "Inactive";
+type AdminRole = "Administrator" | "Viewer";
 
 type User = {
   id: string;
@@ -68,7 +69,7 @@ const initialAccessRecords: AccessRecord[] = [
   { id: "E-000808", timestamp: "2026-11-20 21:58:03", userId: "U-1045", doorId: "D-104", result: "Granted" },
 ];
 
-function LoginScreen({ onLogin }: { onLogin: () => void }) {
+function LoginScreen({ onLogin, sessionExpired }: { onLogin: () => void; sessionExpired: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -97,6 +98,7 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
     <main className="login-screen">
       <form className="login-card" onSubmit={submit} noValidate>
         <div className="login-brand"><span className="brand-mark">B</span><span>BLE Smart Access</span></div>
+        {sessionExpired && <div className="login-error" role="alert">Your session expired. Sign in again.</div>}
         <h1>Administrator sign in</h1>
         <p className="login-subtitle">Enter your account details to continue.</p>
         <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(error)} /></label>
@@ -110,6 +112,8 @@ function LoginScreen({ onLogin }: { onLogin: () => void }) {
 
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [role, setRole] = useState<AdminRole>("Administrator");
 
   const [users, setUsers] = useState(initialUsers);
   const [search, setSearch] = useState("");
@@ -166,7 +170,7 @@ function App() {
   };
 
   if (!isAuthenticated) {
-    return <LoginScreen onLogin={() => setIsAuthenticated(true)} />;
+    return <LoginScreen onLogin={() => { setSessionExpired(false); setIsAuthenticated(true); }} sessionExpired={sessionExpired} />;
   }
 
   const deactivateUser = () => {
@@ -193,21 +197,21 @@ function App() {
             <div className="avatar">ZM</div>
             <div><strong>Zeynep M.</strong><span>Administrator</span></div>
           </div>
-          <button className="logout" type="button">Log out</button>
+          <button className="logout" type="button" onClick={() => { setIsAuthenticated(false); setSessionExpired(true); }}>Log out</button>
         </div>
       </aside>
 
       <div className="workspace">
         <header className="topbar">
           <div><span className="breadcrumb">Home / {activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</span><h1>{activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</h1></div>
-          <span className="role-chip">Administrator</span>
+          <select className="role-chip role-select" value={role} onChange={(event) => setRole(event.target.value as AdminRole)} aria-label="Preview role"><option>Administrator</option><option>Viewer</option></select>
         </header>
 
         {activePage === "users" ? (
           <main className="content">
             <section className="page-heading">
               <div><p className="eyebrow">USER MANAGEMENT</p><h2>Users</h2></div>
-              <button className="primary-button" type="button" onClick={openAdd}>+ Add user</button>
+              {role === "Administrator" && <button className="primary-button" type="button" onClick={openAdd}>+ Add user</button>}
             </section>
 
             <section className="toolbar" aria-label="User filters">
@@ -232,7 +236,7 @@ function App() {
                       <td className="mono">{user.id}</td>
                       <td>{user.email}</td>
                       <td><span className={`status ${user.status.toLowerCase()}`}><span aria-hidden="true">●</span>{user.status}</span></td>
-                      <td><div className="row-actions"><button type="button" onClick={() => openEdit(user)}>Edit</button>{user.status === "Active" && <button className="danger-link" type="button" onClick={() => setDeactivatingUser(user)}>Deactivate</button>}</div></td>
+                      <td>{role === "Administrator" ? <div className="row-actions"><button type="button" onClick={() => openEdit(user)}>Edit</button>{user.status === "Active" && <button className="danger-link" type="button" onClick={() => setDeactivatingUser(user)}>Deactivate</button>}</div> : <span className="no-action">—</span>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -248,9 +252,10 @@ function App() {
             permissions={permissions}
             onAssign={() => setPermissionFormOpen(true)}
             onRevoke={setRevokingPermission}
+            role={role}
           />
         ) : (
-          <AccessRecordsView users={users} doors={initialDoors} records={initialAccessRecords} />
+          <AccessRecordsView users={users} doors={initialDoors} records={initialAccessRecords} role={role} />
         )}
       </div>
 
@@ -275,7 +280,7 @@ function App() {
   );
 }
 
-function AccessRecordsView({ users, doors, records }: { users: User[]; doors: Door[]; records: AccessRecord[] }) {
+function AccessRecordsView({ users, doors, records, role }: { users: User[]; doors: Door[]; records: AccessRecord[]; role: AdminRole }) {
   const [userFilter, setUserFilter] = useState("All");
   const [doorFilter, setDoorFilter] = useState("All");
   const [resultFilter, setResultFilter] = useState<"All" | AccessResult>("All");
@@ -302,7 +307,7 @@ function AccessRecordsView({ users, doors, records }: { users: User[]; doors: Do
     <main className="content records-layout">
       <section className="page-heading">
         <div><p className="eyebrow">ACCESS MONITORING</p><h2>Access Records</h2></div>
-        <button className="secondary-button" type="button">Export</button>
+        {role === "Administrator" && <button className="secondary-button" type="button">Export</button>}
       </section>
 
       <section className="records-toolbar" aria-label="Access record filters">
@@ -356,7 +361,7 @@ function AccessRecordsView({ users, doors, records }: { users: User[]; doors: Do
   );
 }
 
-function PermissionsView({ users, doors, permissions, onAssign, onRevoke }: { users: User[]; doors: Door[]; permissions: Permission[]; onAssign: () => void; onRevoke: (permission: Permission) => void }) {
+function PermissionsView({ users, doors, permissions, onAssign, onRevoke, role }: { users: User[]; doors: Door[]; permissions: Permission[]; onAssign: () => void; onRevoke: (permission: Permission) => void; role: AdminRole }) {
   const [userFilter, setUserFilter] = useState("All");
   const [doorFilter, setDoorFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState<"All" | PermissionStatus>("All");
@@ -370,7 +375,7 @@ function PermissionsView({ users, doors, permissions, onAssign, onRevoke }: { us
     <main className="content">
       <section className="page-heading">
         <div><p className="eyebrow">PERMISSION MANAGEMENT</p><h2>Access Permissions</h2></div>
-        <button className="primary-button" type="button" onClick={onAssign}>+ Assign access</button>
+        {role === "Administrator" && <button className="primary-button" type="button" onClick={onAssign}>+ Assign access</button>}
       </section>
       <section className="permission-toolbar" aria-label="Permission filters">
         <label>User<select value={userFilter} onChange={(event) => setUserFilter(event.target.value)}><option>All</option>{users.filter((user) => user.status === "Active").map((user) => <option key={user.id} value={user.id}>{user.name} ({user.id})</option>)}</select></label>
@@ -392,7 +397,7 @@ function PermissionsView({ users, doors, permissions, onAssign, onRevoke }: { us
                   <td className="mono">{permission.validFrom}</td>
                   <td className="mono">{permission.validUntil}</td>
                   <td><span className={`permission-status ${permission.status.toLowerCase()}`}><span aria-hidden="true">●</span>{permission.status}</span></td>
-                  <td>{canRevoke ? <button className="danger-link" type="button" onClick={() => onRevoke(permission)}>Revoke</button> : <span className="no-action">—</span>}</td>
+                  <td>{role === "Administrator" && canRevoke ? <button className="danger-link" type="button" onClick={() => onRevoke(permission)}>Revoke</button> : <span className="no-action">—</span>}</td>
                 </tr>
               );
             })}
@@ -411,6 +416,9 @@ function PermissionForm({ users, doors, permissions, onCancel, onSave }: { users
   const [validFrom, setValidFrom] = useState("");
   const [validUntil, setValidUntil] = useState("");
   const [error, setError] = useState("");
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const dirty = Boolean(userId || doorId || validFrom || validUntil);
+  const requestCancel = () => dirty ? setDiscardOpen(true) : onCancel();
   const user = users.find((item) => item.id === userId);
   const door = doors.find((item) => item.id === doorId);
 
@@ -433,9 +441,10 @@ function PermissionForm({ users, doors, permissions, onCancel, onSave }: { users
   };
 
   return (
+    <>
     <div className="modal-backdrop" role="presentation">
       <div className="modal form-modal" role="dialog" aria-modal="true" aria-labelledby="permission-title">
-        <div className="modal-header"><div><span className="breadcrumb">Access Permissions / Assign access</span><h2 id="permission-title">Assign access</h2></div><button className="icon-button" type="button" aria-label="Close" onClick={onCancel}>×</button></div>
+        <div className="modal-header"><div><span className="breadcrumb">Access Permissions / Assign access</span><h2 id="permission-title">Assign access</h2></div><button className="icon-button" type="button" aria-label="Close" onClick={requestCancel}>×</button></div>
         <form onSubmit={(event) => { event.preventDefault(); validateAndSave(); }}>
           <div className="form-grid">
             <label>User *<select value={userId} onChange={(event) => setUserId(event.target.value)}><option value="">Select active user</option>{users.filter((item) => item.status === "Active").map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}</select></label>
@@ -445,10 +454,12 @@ function PermissionForm({ users, doors, permissions, onCancel, onSave }: { users
           </div>
           {user && door && validFrom && validUntil && <div className="permission-summary"><strong>Confirmation summary</strong><p>{user.name} can open {door.id} from {validFrom.replace("T", " ")} until {validUntil.replace("T", " ")}.</p></div>}
           {error && <div className="field-error permission-error" role="alert">{error}</div>}
-          <div className="modal-actions"><button className="secondary-button" type="button" onClick={onCancel}>Cancel</button><button className="primary-button" type="submit">Save permission</button></div>
+          <div className="modal-actions"><button className="secondary-button" type="button" onClick={requestCancel}>Cancel</button><button className="primary-button" type="submit">Save permission</button></div>
         </form>
       </div>
     </div>
+    {discardOpen && <ConfirmDialog title="Discard changes?" description="Your unsaved permission changes will be lost." confirmLabel="Discard changes" onCancel={() => setDiscardOpen(false)} onConfirm={() => { setDiscardOpen(false); onCancel(); }} />}
+    </>
   );
 }
 
@@ -459,6 +470,10 @@ function UserForm({ mode, user, users, onCancel, onSave }: { mode: "add" | "edit
   const [department, setDepartment] = useState(user?.department ?? "");
   const [status, setStatus] = useState<UserStatus>(user?.status ?? "Active");
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const initial = { id: user?.id ?? "", name: user?.name ?? "", email: user?.email ?? "", department: user?.department ?? "", status: user?.status ?? "Active" as UserStatus };
+  const dirty = id !== initial.id || name !== initial.name || email !== initial.email || department !== initial.department || status !== initial.status;
+  const requestCancel = () => dirty ? setDiscardOpen(true) : onCancel();
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -473,9 +488,10 @@ function UserForm({ mode, user, users, onCancel, onSave }: { mode: "add" | "edit
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}>
+    <>
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && requestCancel()}>
       <form className="modal form-modal" onSubmit={submit} noValidate>
-        <div className="modal-header"><div><span className="breadcrumb">Users / {mode === "add" ? "Add user" : "Edit user"}</span><h2>{mode === "add" ? "Add user" : "Edit user"}</h2></div><button className="icon-button" type="button" aria-label="Close" onClick={onCancel}>×</button></div>
+        <div className="modal-header"><div><span className="breadcrumb">Users / {mode === "add" ? "Add user" : "Edit user"}</span><h2>{mode === "add" ? "Add user" : "Edit user"}</h2></div><button className="icon-button" type="button" aria-label="Close" onClick={requestCancel}>×</button></div>
         <p className="required-note">Fields marked * are required.</p>
         <div className="form-grid">
           <label>User ID *<input value={id} disabled={mode === "edit"} onChange={(event) => setId(event.target.value)} aria-invalid={Boolean(errors.id)} /><span className="field-error">{errors.id}</span></label>
@@ -484,9 +500,11 @@ function UserForm({ mode, user, users, onCancel, onSave }: { mode: "add" | "edit
           <label>Department *<input value={department} onChange={(event) => setDepartment(event.target.value)} aria-invalid={Boolean(errors.department)} /><span className="field-error">{errors.department}</span></label>
           <label>Status *<select value={status} onChange={(event) => setStatus(event.target.value as UserStatus)}><option>Active</option><option>Inactive</option></select></label>
         </div>
-        <div className="modal-actions"><button className="secondary-button" type="button" onClick={onCancel}>Cancel</button><button className="primary-button" type="submit">Save user</button></div>
+        <div className="modal-actions"><button className="secondary-button" type="button" onClick={requestCancel}>Cancel</button><button className="primary-button" type="submit">Save user</button></div>
       </form>
     </div>
+    {discardOpen && <ConfirmDialog title="Discard changes?" description="Your unsaved user changes will be lost." confirmLabel="Discard changes" onCancel={() => setDiscardOpen(false)} onConfirm={() => { setDiscardOpen(false); onCancel(); }} />}
+    </>
   );
 }
 

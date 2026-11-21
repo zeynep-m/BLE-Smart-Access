@@ -43,6 +43,7 @@ button, select { cursor: pointer; }
 .topbar h1 { font-size: 20px; margin: 4px 0 0; }
 .breadcrumb { color: #9CA3AF; font-size: 12px; }
 .role-chip { border: 1px solid #2A2438; border-radius: 999px; background: #181423; color: #A78BFA; padding: 7px 10px; font-size: 12px; font-weight: 800; }
+.role-select { min-height: 40px; padding-right: 28px; }
 .content { max-width: 1180px; padding: 32px; }
 .page-heading { display: flex; align-items: end; justify-content: space-between; margin-bottom: 22px; }
 .page-heading h2 { margin: 4px 0 0; font-size: 30px; }
