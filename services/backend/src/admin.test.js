@@ -1,0 +1,335 @@
+// Doors, permissions and access logs against a real PostgreSQL database with migrations
+// 0001, 0003, 0004 and 0005 applied:
+//   $env:TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/ble_access"; npm test
+// Without TEST_DATABASE_URL these tests are skipped.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { after, before, describe, test } from "node:test";
+import { createAdminRoutes } from "./admin-routes.js";
+import { createAuth } from "./auth/index.js";
+import { createJwtKeys, generateTestKey } from "./auth/jwt.js";
+import { hashPassword } from "./auth/passwords.js";
+import { createPgAuthStore } from "./auth/pg-store.js";
+
+const url = process.env.TEST_DATABASE_URL;
+const PASSWORD = "correct horse battery";
+
+describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not set" }, () => {
+  let pool;
+  let server;
+  let baseUrl;
+  let token;
+  let userToken;
+  const tag = randomUUID().slice(0, 8);
+  const adminId = randomUUID();
+  const memberId = randomUUID();
+  const doorIds = [];
+  const deviceRef = (n) => `ACD-${String((Number.parseInt(tag, 16) % 8000) + 1000 + n).padStart(4, "0")}`;
+
+  async function call(method, path, { body, as = token } = {}) {
+    const headers = { "content-type": "application/json" };
+    if (as) headers.authorization = `Bearer ${as}`;
+    const response = await fetch(baseUrl + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    return { status: response.status, headers: response.headers, body: text ? JSON.parse(text) : null };
+  }
+
+  before(async () => {
+    const { default: pg } = await import("pg");
+    pool = new pg.Pool({ connectionString: url });
+    const hash = await hashPassword(PASSWORD);
+    await pool.query(
+      `INSERT INTO users (user_id, email, email_normalized, display_name, system_role, password_hash) VALUES
+       ($1, $3, $3, 'Test Admin', 'admin', $5), ($2, $4, $4, 'Test Member', 'member', $5)`,
+      [adminId, memberId, `admin-${tag}@example.com`, `member-${tag}@example.com`, hash],
+    );
+    const { authService, handleAuthRoute } = createAuth({
+      store: createPgAuthStore(pool),
+      keys: createJwtKeys([generateTestKey("test")]),
+    });
+    const handleAdminRoute = createAdminRoutes({ authService, pool });
+    server = createServer(async (request, response) => {
+      if (await handleAuthRoute(request, response)) return;
+      if (await handleAdminRoute(request, response)) return;
+      response.writeHead(404).end();
+    });
+    await new Promise((resolve) => server.listen(0, resolve));
+    baseUrl = `http://localhost:${server.address().port}`;
+    const login = (email, client) =>
+      call("POST", "/api/v1/auth/login", { as: null, body: { email, password: PASSWORD, client } });
+    token = (await login(`admin-${tag}@example.com`, "dashboard")).body.accessToken;
+    userToken = (await login(`member-${tag}@example.com`, "mobile")).body.accessToken;
+  });
+
+  after(async () => {
+    await pool.query("DELETE FROM access_events WHERE door_id = ANY($1)", [doorIds]);
+    await pool.query("DELETE FROM access_grants WHERE door_id = ANY($1)", [doorIds]);
+    await pool.query("DELETE FROM credential_issuances WHERE door_id = ANY($1)", [doorIds]);
+    await pool.query("DELETE FROM door_devices WHERE door_id = ANY($1)", [doorIds]);
+    await pool.query("DELETE FROM doors WHERE door_id = ANY($1)", [doorIds]);
+    await pool.query("DELETE FROM admin_audit_events WHERE actor_user_id = $1", [adminId]);
+    await pool.query("DELETE FROM refresh_tokens WHERE user_id = ANY($1)", [[adminId, memberId]]);
+    await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [[adminId, memberId]]);
+    server.close();
+    await pool.end();
+  });
+
+  test("routes need a dashboard admin", async () => {
+    for (const path of ["/api/v1/doors", "/api/v1/permissions", "/api/v1/access-logs"]) {
+      assert.equal((await call("GET", path, { as: null })).status, 401, path);
+      assert.equal((await call("GET", path, { as: userToken })).status, 403, path);
+    }
+  });
+
+  describe("doors", () => {
+    let door;
+
+    test("create returns the door with defaults, ble id and location header", async () => {
+      const res = await call("POST", "/api/v1/doors", {
+        body: { name: ` Lab ${tag} `, location: "Building B", deviceId: deviceRef(0) },
+      });
+      assert.equal(res.status, 201);
+      door = res.body;
+      doorIds.push(door.id);
+      assert.equal(res.headers.get("location"), `/api/v1/doors/${door.id}`);
+      assert.deepEqual(
+        { name: door.name, deviceId: door.deviceId, offlineMode: door.offlineMode, rssiThreshold: door.rssiThreshold,
+          failMode: door.failMode, status: door.status, online: door.connectivity.online },
+        { name: `Lab ${tag}`, deviceId: deviceRef(0), offlineMode: "enabled", rssiThreshold: -70,
+          failMode: "fail_secure", status: "active", online: false },
+      );
+      assert.equal(typeof door.bleId, "number");
+      assert.equal(door.doorKey, undefined, "no door key without CE_MASTER_KEY");
+    });
+
+    test("same device twice gives 409; invalid body gives 400 with all fields", async () => {
+      const dup = await call("POST", "/api/v1/doors", { body: { name: "Copy", deviceId: deviceRef(0) } });
+      assert.equal(dup.status, 409);
+      const bad = await call("POST", "/api/v1/doors", {
+        body: { name: "", deviceId: "X1", rssiThreshold: 5, failMode: "none", offlineMode: "maybe", extra: 1 },
+      });
+      assert.equal(bad.status, 400);
+      assert.deepEqual(bad.body.error.details.map((d) => d.field).sort(),
+        ["deviceId", "extra", "failMode", "name", "offlineMode", "rssiThreshold"]);
+    });
+
+    test("list pages newest first and filters by online", async () => {
+      const second = await call("POST", "/api/v1/doors", { body: { name: `Second ${tag}`, deviceId: deviceRef(1) } });
+      doorIds.push(second.body.id);
+      const first = await call("GET", "/api/v1/doors?limit=1");
+      assert.equal(first.body.data.length, 1);
+      assert.ok(first.body.page.nextCursor);
+      const next = await call("GET", `/api/v1/doors?limit=1&cursor=${first.body.page.nextCursor}`);
+      assert.notEqual(next.body.data[0]?.id, first.body.data[0].id);
+      const online = await call("GET", "/api/v1/doors?online=true&limit=200");
+      assert.ok(!online.body.data.some((d) => doorIds.includes(d.id)));
+      assert.equal((await call("GET", "/api/v1/doors?online=maybe")).status, 400);
+    });
+
+    test("a recent device sync makes the door online", async () => {
+      await pool.query(
+        "UPDATE door_devices SET last_sync_at = now(), firmware_version = '1.2.3' WHERE door_id = $1", [door.id]);
+      const res = await call("GET", `/api/v1/doors/${door.id}`);
+      assert.deepEqual(res.body.connectivity, {
+        online: true, lastSyncAt: res.body.connectivity.lastSyncAt, firmwareVersion: "1.2.3" });
+    });
+
+    test("update settings and replace the device (old one kept as revoked history)", async () => {
+      const res = await call("PATCH", `/api/v1/doors/${door.id}`, {
+        body: { rssiThreshold: -60, failMode: "fail_safe", status: "maintenance", deviceId: deviceRef(2) },
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(
+        { rssi: res.body.rssiThreshold, fail: res.body.failMode, status: res.body.status, device: res.body.deviceId },
+        { rssi: -60, fail: "fail_safe", status: "maintenance", device: deviceRef(2) });
+      const { rows } = await pool.query(
+        "SELECT device_ref, device_status FROM door_devices WHERE door_id = $1 ORDER BY created_at", [door.id]);
+      assert.deepEqual(rows, [
+        { device_ref: deviceRef(0), device_status: "revoked" },
+        { device_ref: deviceRef(2), device_status: "active" },
+      ]);
+      assert.equal((await call("PATCH", `/api/v1/doors/${door.id}`, { body: {} })).status, 400);
+      assert.equal((await call("PATCH", `/api/v1/doors/${door.id}`, { body: { deviceId: deviceRef(1) } })).status, 409);
+    });
+
+    test("get unknown door gives 404; DELETE disables, revokes device, is repeatable", async () => {
+      assert.equal((await call("GET", `/api/v1/doors/${randomUUID()}`)).status, 404);
+      assert.equal((await call("GET", "/api/v1/doors/not-a-uuid")).status, 404);
+      assert.equal((await call("DELETE", `/api/v1/doors/${door.id}`)).status, 204);
+      const after = await call("GET", `/api/v1/doors/${door.id}`);
+      assert.equal(after.body.status, "disabled");
+      const { rows } = await pool.query(
+        "SELECT count(*)::int AS active FROM door_devices WHERE door_id = $1 AND device_status = 'active'", [door.id]);
+      assert.equal(rows[0].active, 0);
+      assert.equal((await call("DELETE", `/api/v1/doors/${door.id}`)).status, 204);
+      const reactivate = await call("PATCH", `/api/v1/doors/${door.id}`, { body: { status: "active" } });
+      assert.equal(reactivate.status, 409, "a door without an active device cannot be reactivated");
+      const withDevice = await call("PATCH", `/api/v1/doors/${door.id}`, { body: { status: "active", deviceId: deviceRef(3) } });
+      assert.equal(withDevice.status, 200);
+      assert.equal(withDevice.body.deviceId, deviceRef(3));
+      assert.equal((await call("DELETE", `/api/v1/doors/${door.id}`)).status, 204);
+      assert.ok((await pool.query("SELECT 1 FROM admin_audit_events WHERE entity_id = $1 AND action_code = 'door.disable'",
+        [door.id])).rowCount >= 1);
+    });
+  });
+
+  describe("permissions", () => {
+    let doorId;
+    let permission;
+    const weekdays = { days: ["MON", "TUE", "WED"], startTime: "08:00", endTime: "18:00" };
+
+    before(async () => {
+      const res = await call("POST", "/api/v1/doors", { body: { name: `Perm door ${tag}`, deviceId: deviceRef(5) } });
+      doorId = res.body.id;
+      doorIds.push(doorId);
+    });
+
+    test("create with schedule and window", async () => {
+      const res = await call("POST", "/api/v1/permissions", {
+        body: { userId: memberId, doorId, schedule: weekdays, validUntil: "2099-01-01T00:00:00Z" },
+      });
+      assert.equal(res.status, 201);
+      permission = res.body;
+      assert.equal(res.headers.get("location"), `/api/v1/permissions/${permission.id}`);
+      assert.deepEqual(permission.schedule, { ...weekdays, timezone: "Europe/Istanbul" });
+      assert.equal(permission.createdBy, adminId);
+      assert.equal(permission.validUntil, "2099-01-01T00:00:00.000Z");
+    });
+
+    test("second active permission for the same user and door gives 409", async () => {
+      const res = await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId } });
+      assert.equal(res.status, 409);
+    });
+
+    test("unknown user or door gives 404; bad schedule gives 400", async () => {
+      assert.equal((await call("POST", "/api/v1/permissions", { body: { userId: randomUUID(), doorId } })).status, 404);
+      assert.equal((await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId: randomUUID() } })).status, 404);
+      const bad = await call("POST", "/api/v1/permissions", {
+        body: { userId: memberId, doorId, schedule: { days: ["FUNDAY"], startTime: "9:00", endTime: "08:00", timezone: "Mars/Base" },
+          validFrom: "2099-02-01T00:00:00Z", validUntil: "2099-01-01T00:00:00Z" },
+      });
+      assert.equal(bad.status, 400);
+      assert.ok(bad.body.error.details.length >= 3);
+    });
+
+    test("list filters by user, door and active", async () => {
+      const mine = await call("GET", `/api/v1/permissions?userId=${memberId}&doorId=${doorId}`);
+      assert.deepEqual(mine.body.data.map((p) => p.id), [permission.id]);
+      assert.equal((await call("GET", `/api/v1/permissions?doorId=${doorId}&active=true`)).body.data.length, 1);
+      assert.equal((await call("GET", `/api/v1/permissions?doorId=${doorId}&active=false`)).body.data.length, 0);
+      assert.equal((await call("GET", "/api/v1/permissions?userId=nope")).status, 400);
+    });
+
+    test("update schedule to 24/7 and shorten the window", async () => {
+      const res = await call("PATCH", `/api/v1/permissions/${permission.id}`, {
+        body: { schedule: null, validUntil: "2098-01-01T00:00:00Z" },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.schedule, null);
+      assert.equal(res.body.validUntil, "2098-01-01T00:00:00.000Z");
+      const bad = await call("PATCH", `/api/v1/permissions/${permission.id}`, { body: { validUntil: "2000-01-01T00:00:00Z" } });
+      assert.equal(bad.status, 400);
+    });
+
+    test("DELETE revokes the grant and the user's open credentials for that door", async () => {
+      const deviceId = (await pool.query("SELECT device_id FROM door_devices WHERE door_id = $1", [doorId])).rows[0].device_id;
+      const credentialId = randomUUID();
+      await pool.query(
+        `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
+           expires_at, policy_version, key_id) VALUES ($1, $2, $3, $4, '\\x00', now(), now() + interval '1 minute', 1, 'k')`,
+        [credentialId, memberId, doorId, deviceId]);
+      assert.equal((await call("DELETE", `/api/v1/permissions/${permission.id}`)).status, 204);
+      const { rows } = await pool.query("SELECT credential_status FROM credential_issuances WHERE credential_id = $1", [credentialId]);
+      assert.equal(rows[0].credential_status, "revoked");
+      assert.equal((await call("GET", `/api/v1/permissions/${permission.id}`)).status, 404);
+      assert.equal((await call("DELETE", `/api/v1/permissions/${permission.id}`)).status, 404);
+      const again = await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId } });
+      assert.equal(again.status, 201, "a new permission is possible after revoking");
+    });
+
+    test("disabled user or disabled door gives 409", async () => {
+      const disabledDoor = (await call("POST", "/api/v1/doors", { body: { name: `Off ${tag}`, deviceId: deviceRef(6) } })).body;
+      doorIds.push(disabledDoor.id);
+      await call("DELETE", `/api/v1/doors/${disabledDoor.id}`);
+      assert.equal((await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId: disabledDoor.id } })).status, 409);
+    });
+  });
+
+  describe("access logs", () => {
+    let doorId;
+    let bleId;
+
+    before(async () => {
+      const res = await call("POST", "/api/v1/doors", { body: { name: `Log door ${tag}`, deviceId: deviceRef(7) } });
+      doorId = res.body.id;
+      bleId = res.body.bleId;
+      doorIds.push(doorId);
+      const deviceId = (await pool.query("SELECT device_id FROM door_devices WHERE door_id = $1", [doorId])).rows[0].device_id;
+      const events = [
+        [1, memberId, "granted", "OK", "2026-11-20T10:00:00Z"],
+        [2, memberId, "denied", "TOO_FAR", "2026-11-20T11:00:00Z"],
+        [3, null, "denied", "BAD_SIGNATURE", "2026-11-20T12:00:00Z"],
+      ];
+      for (const [seq, userId, decision, reason, at] of events) {
+        await pool.query(
+          `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, credential_ref, decision,
+             reason_code, occurred_at_device) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [randomUUID(), doorId, deviceId, seq, userId, userId ? randomUUID() : null, decision, reason, at]);
+      }
+    });
+
+    test("lists newest first in the contract shape", async () => {
+      const res = await call("GET", `/api/v1/access-logs?doorId=${doorId}`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.data.map((l) => l.id), [`door-${bleId}-3`, `door-${bleId}-2`, `door-${bleId}-1`]);
+      const [unknown, denied, granted] = res.body.data;
+      assert.equal(unknown.userId, null);
+      assert.equal(unknown.reasonCode, "BAD_SIGNATURE");
+      assert.equal(denied.decision, "DENIED");
+      assert.equal(granted.decision, "GRANTED");
+      assert.equal(granted.userName, "Test Member");
+      assert.equal(granted.doorName, `Log door ${tag}`);
+      assert.match(granted.credentialId, /^[0-9a-f]{32}$/);
+      assert.deepEqual(
+        { source: granted.source, review: granted.reviewStatus, risk: granted.riskScore, seq: granted.seq },
+        { source: "device", review: "not_required", risk: null, seq: 1 });
+    });
+
+    test("filters: decision, user, time range and paging", async () => {
+      const base = `/api/v1/access-logs?doorId=${doorId}`;
+      assert.equal((await call("GET", `${base}&decision=DENIED`)).body.data.length, 2);
+      assert.equal((await call("GET", `${base}&userId=${memberId}`)).body.data.length, 2);
+      assert.deepEqual(
+        (await call("GET", `${base}&from=2026-11-20T10:30:00Z&to=2026-11-20T11:30:00Z`)).body.data.map((l) => l.seq), [2]);
+      const first = await call("GET", `${base}&limit=2`);
+      assert.equal(first.body.data.length, 2);
+      const second = await call("GET", `${base}&limit=2&cursor=${first.body.page.nextCursor}`);
+      assert.deepEqual(second.body.data.map((l) => l.seq), [1]);
+      assert.equal(second.body.page.nextCursor, null);
+    });
+
+    test("filters for data we do not store yet return an empty page; bad filters give 400", async () => {
+      const base = `/api/v1/access-logs?doorId=${doorId}`;
+      assert.equal((await call("GET", `${base}&source=issuance`)).body.data.length, 0);
+      assert.equal((await call("GET", `${base}&reviewStatus=pending`)).body.data.length, 0);
+      assert.equal((await call("GET", `${base}&minRiskScore=0.5`)).body.data.length, 0);
+      for (const query of ["decision=maybe", "from=yesterday", "minRiskScore=2", "limit=0", "doorId=1"]) {
+        assert.equal((await call("GET", `/api/v1/access-logs?${query}`)).status, 400, query);
+      }
+    });
+
+    test("get one entry by id; unknown ids give 404", async () => {
+      const res = await call("GET", `/api/v1/access-logs/door-${bleId}-2`);
+      assert.equal(res.status, 200);
+      assert.equal(res.body.reasonCode, "TOO_FAR");
+      assert.equal((await call("GET", `/api/v1/access-logs/door-${bleId}-99`)).status, 404);
+      assert.equal((await call("GET", "/api/v1/access-logs/dec-5")).status, 404);
+      assert.equal((await call("GET", "/api/v1/access-logs/garbage")).status, 404);
+    });
+  });
+});

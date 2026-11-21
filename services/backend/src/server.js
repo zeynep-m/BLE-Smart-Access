@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { createAuth } from "./auth/index.js";
 import { createPgAuthStore } from "./auth/pg-store.js";
+import { createAdminRoutes } from "./admin-routes.js";
 import { createPgUserStore } from "./users/pg-store.js";
 import { createUserRoutes } from "./users/routes.js";
 import { createUserService } from "./users/service.js";
@@ -24,7 +25,8 @@ const pool = new Pool({
 });
 // SW-T11: login/refresh/logout/me + RS256 access tokens (SW-T6). Uses the same pool.
 const { authService, handleAuthRoute } = createAuth({ store: createPgAuthStore(pool) });
-// SW-T10: admin user management.
+// SW-T10: admin user management, doors, permissions, access logs.
+const handleAdminRoute = createAdminRoutes({ authService, pool });
 const handleUserRoute = createUserRoutes({
   authService,
   userService: createUserService({ store: createPgUserStore(pool) }),
@@ -95,6 +97,7 @@ async function handleRequest(request, response) {
   // Login, refresh, JWKS: these routes do not need a token, so they run before authenticate().
   if (await handleAuthRoute(request, response)) return;
   if (await handleUserRoute(request, response)) return;
+  if (await handleAdminRoute(request, response)) return;
   if (!url.pathname.startsWith(apiPrefix)) {
     errorResponse(response, 404, "NOT_FOUND", "Route not found", id);
     return;
