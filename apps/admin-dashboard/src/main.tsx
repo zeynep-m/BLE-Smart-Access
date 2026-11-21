@@ -21,6 +21,35 @@ const initialUsers: User[] = [
   { id: "U-1046", name: "Ayşe Demir", email: "ayse@example.com", department: "Human Resources", status: "Active" },
 ];
 
+type PermissionStatus = "Active" | "Expiring" | "Expired" | "Revoked";
+
+type Door = {
+  id: string;
+  name: string;
+  location: string;
+};
+
+type Permission = {
+  id: string;
+  userId: string;
+  doorId: string;
+  validFrom: string;
+  validUntil: string;
+  status: PermissionStatus;
+};
+
+const initialDoors: Door[] = [
+  { id: "D-104", name: "Main entrance", location: "Building A, Floor 1" },
+  { id: "D-210", name: "Server room", location: "Building A, Floor 2" },
+  { id: "D-017", name: "Storage", location: "Building B, Basement" },
+];
+
+const initialPermissions: Permission[] = [
+  { id: "P-001", userId: "U-1042", doorId: "D-104", validFrom: "2026-11-20 09:00", validUntil: "2026-11-27 17:00", status: "Active" },
+  { id: "P-002", userId: "U-1043", doorId: "D-210", validFrom: "2026-11-18 08:00", validUntil: "2026-11-22 18:00", status: "Expiring" },
+  { id: "P-003", userId: "U-1044", doorId: "D-017", validFrom: "2026-10-01 08:00", validUntil: "2026-10-31 18:00", status: "Expired" },
+];
+
 function App() {
   const [users, setUsers] = useState(initialUsers);
   const [search, setSearch] = useState("");
@@ -29,6 +58,10 @@ function App() {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [deactivatingUser, setDeactivatingUser] = useState<User | null>(null);
   const [toast, setToast] = useState("");
+  const [activePage, setActivePage] = useState<"users" | "permissions">("users");
+  const [permissions, setPermissions] = useState(initialPermissions);
+  const [permissionFormOpen, setPermissionFormOpen] = useState(false);
+  const [revokingPermission, setRevokingPermission] = useState<Permission | null>(null);
 
   const filteredUsers = users.filter((user) => {
     const matchesSearch = `${user.name} ${user.id} ${user.email}`.toLowerCase().includes(search.toLowerCase());
@@ -70,9 +103,9 @@ function App() {
         <div className="brand"><span className="brand-mark">B</span><span>{dashboardTitle}</span></div>
         <nav className="nav">
           <a href="#dashboard">Dashboard</a>
-          <a className="active" href="#users" aria-current="page">Users</a>
+          <a className={activePage === "users" ? "active" : ""} href="#users" aria-current={activePage === "users" ? "page" : undefined} onClick={() => setActivePage("users")}>Users</a>
           <a href="#doors">Doors</a>
-          <a href="#permissions">Access Permissions</a>
+          <a className={activePage === "permissions" ? "active" : ""} href="#permissions" aria-current={activePage === "permissions" ? "page" : undefined} onClick={() => setActivePage("permissions")}>Access Permissions</a>
           <a href="#records">Access Records</a>
         </nav>
         <div className="sidebar-footer">
@@ -87,52 +120,172 @@ function App() {
 
       <div className="workspace">
         <header className="topbar">
-          <div><span className="breadcrumb">Home / Users</span><h1>Users</h1></div>
+          <div><span className="breadcrumb">Home / {activePage === "users" ? "Users" : "Access Permissions"}</span><h1>{activePage === "users" ? "Users" : "Access Permissions"}</h1></div>
           <span className="role-chip">Administrator</span>
         </header>
 
-        <main className="content">
-          <section className="page-heading">
-            <div><p className="eyebrow">USER MANAGEMENT</p><h2>Users</h2></div>
-            <button className="primary-button" type="button" onClick={openAdd}>+ Add user</button>
-          </section>
+        {activePage === "users" ? (
+          <main className="content">
+            <section className="page-heading">
+              <div><p className="eyebrow">USER MANAGEMENT</p><h2>Users</h2></div>
+              <button className="primary-button" type="button" onClick={openAdd}>+ Add user</button>
+            </section>
 
-          <section className="toolbar" aria-label="User filters">
-            <label className="search-field">
-              <span className="sr-only">Search users</span>
-              <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, ID or email" />
-            </label>
-            <label className="filter-field">Status
-              <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as "All" | UserStatus)}>
-                <option>All</option><option>Active</option><option>Inactive</option>
-              </select>
-            </label>
-          </section>
+            <section className="toolbar" aria-label="User filters">
+              <label className="search-field">
+                <span className="sr-only">Search users</span>
+                <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, ID or email" />
+              </label>
+              <label className="filter-field">Status
+                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as "All" | UserStatus)}>
+                  <option>All</option><option>Active</option><option>Inactive</option>
+                </select>
+              </label>
+            </section>
 
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Name</th><th>User ID</th><th>Email</th><th>Status</th><th>Actions</th></tr></thead>
-              <tbody>
-                {filteredUsers.map((user) => (
-                  <tr key={user.id}>
-                    <td><strong>{user.name}</strong><span className="department">{user.department}</span></td>
-                    <td className="mono">{user.id}</td>
-                    <td>{user.email}</td>
-                    <td><span className={`status ${user.status.toLowerCase()}`}><span aria-hidden="true">●</span>{user.status}</span></td>
-                    <td><div className="row-actions"><button type="button" onClick={() => openEdit(user)}>Edit</button>{user.status === "Active" && <button className="danger-link" type="button" onClick={() => setDeactivatingUser(user)}>Deactivate</button>}</div></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {filteredUsers.length === 0 && <div className="empty-state"><strong>No users match your filters</strong><span>Try a wider search or reset the status filter.</span><button type="button" onClick={() => { setSearch(""); setStatusFilter("All"); }}>Reset filters</button></div>}
-          </div>
-          <footer className="table-footer"><span>Showing {filteredUsers.length} of {users.length} users</span><span>1 of 1</span></footer>
-        </main>
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Name</th><th>User ID</th><th>Email</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody>
+                  {filteredUsers.map((user) => (
+                    <tr key={user.id}>
+                      <td><strong>{user.name}</strong><span className="department">{user.department}</span></td>
+                      <td className="mono">{user.id}</td>
+                      <td>{user.email}</td>
+                      <td><span className={`status ${user.status.toLowerCase()}`}><span aria-hidden="true">●</span>{user.status}</span></td>
+                      <td><div className="row-actions"><button type="button" onClick={() => openEdit(user)}>Edit</button>{user.status === "Active" && <button className="danger-link" type="button" onClick={() => setDeactivatingUser(user)}>Deactivate</button>}</div></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {filteredUsers.length === 0 && <div className="empty-state"><strong>No users match your filters</strong><span>Try a wider search or reset the status filter.</span><button type="button" onClick={() => { setSearch(""); setStatusFilter("All"); }}>Reset filters</button></div>}
+            </div>
+            <footer className="table-footer"><span>Showing {filteredUsers.length} of {users.length} users</span><span>1 of 1</span></footer>
+          </main>
+        ) : (
+          <PermissionsView
+            users={users}
+            doors={initialDoors}
+            permissions={permissions}
+            onAssign={() => setPermissionFormOpen(true)}
+            onRevoke={setRevokingPermission}
+          />
+        )}
       </div>
 
       {formMode && <UserForm mode={formMode} user={editingUser} users={users} onCancel={() => setFormMode(null)} onSave={saveUser} />}
       {deactivatingUser && <ConfirmDialog title="Deactivate user?" description={`${deactivatingUser.name} will no longer be able to receive new permissions. Past access records are kept.`} confirmLabel="Deactivate" onCancel={() => setDeactivatingUser(null)} onConfirm={deactivateUser} />}
+      {permissionFormOpen && (
+        <PermissionForm
+          users={users}
+          doors={initialDoors}
+          permissions={permissions}
+          onCancel={() => setPermissionFormOpen(false)}
+          onSave={(permission) => {
+            setPermissions((current) => [permission, ...current]);
+            setPermissionFormOpen(false);
+            setToast("Permission saved.");
+          }}
+        />
+      )}
+      {revokingPermission && <ConfirmDialog title="Revoke access?" description={`This permission for ${users.find((user) => user.id === revokingPermission.userId)?.name ?? "the user"} to open ${revokingPermission.doorId} will be revoked. Past access records are kept.`} confirmLabel="Revoke access" onCancel={() => setRevokingPermission(null)} onConfirm={() => { setPermissions((current) => current.map((permission) => permission.id === revokingPermission.id ? { ...permission, status: "Revoked" } : permission)); setRevokingPermission(null); setToast("Permission revoked."); }} />}
       {toast && <button className="toast" type="button" onClick={() => setToast("")} aria-live="polite">✓ {toast}</button>}
+    </div>
+  );
+}
+
+function PermissionsView({ users, doors, permissions, onAssign, onRevoke }: { users: User[]; doors: Door[]; permissions: Permission[]; onAssign: () => void; onRevoke: (permission: Permission) => void }) {
+  const [userFilter, setUserFilter] = useState("All");
+  const [doorFilter, setDoorFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState<"All" | PermissionStatus>("All");
+  const filtered = permissions.filter((permission) => {
+    return (userFilter === "All" || permission.userId === userFilter)
+      && (doorFilter === "All" || permission.doorId === doorFilter)
+      && (statusFilter === "All" || permission.status === statusFilter);
+  });
+
+  return (
+    <main className="content">
+      <section className="page-heading">
+        <div><p className="eyebrow">PERMISSION MANAGEMENT</p><h2>Access Permissions</h2></div>
+        <button className="primary-button" type="button" onClick={onAssign}>+ Assign access</button>
+      </section>
+      <section className="permission-toolbar" aria-label="Permission filters">
+        <label>User<select value={userFilter} onChange={(event) => setUserFilter(event.target.value)}><option>All</option>{users.filter((user) => user.status === "Active").map((user) => <option key={user.id} value={user.id}>{user.name} ({user.id})</option>)}</select></label>
+        <label>Door<select value={doorFilter} onChange={(event) => setDoorFilter(event.target.value)}><option>All</option>{doors.map((door) => <option key={door.id} value={door.id}>{door.name} ({door.id})</option>)}</select></label>
+        <label>Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as "All" | PermissionStatus)}><option>All</option><option>Active</option><option>Expiring</option><option>Expired</option><option>Revoked</option></select></label>
+      </section>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>User</th><th>Door</th><th>Valid from</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>
+            {filtered.map((permission) => {
+              const user = users.find((item) => item.id === permission.userId);
+              const door = doors.find((item) => item.id === permission.doorId);
+              const canRevoke = permission.status === "Active" || permission.status === "Expiring";
+              return (
+                <tr key={permission.id} className={permission.status === "Expired" || permission.status === "Revoked" ? "muted-row" : ""}>
+                  <td><strong>{user?.name}</strong><span className="department mono">{permission.userId}</span></td>
+                  <td><strong>{door?.name}</strong><span className="department mono">{permission.doorId}</span></td>
+                  <td className="mono">{permission.validFrom}</td>
+                  <td className="mono">{permission.validUntil}</td>
+                  <td><span className={`permission-status ${permission.status.toLowerCase()}`}><span aria-hidden="true">●</span>{permission.status}</span></td>
+                  <td>{canRevoke ? <button className="danger-link" type="button" onClick={() => onRevoke(permission)}>Revoke</button> : <span className="no-action">—</span>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {filtered.length === 0 && <div className="empty-state"><strong>No permissions match your filters</strong><span>Reset the filters or assign new access.</span></div>}
+      </div>
+      <footer className="table-footer"><span>Showing {filtered.length} of {permissions.length} permissions</span><span>1 of 1</span></footer>
+    </main>
+  );
+}
+
+function PermissionForm({ users, doors, permissions, onCancel, onSave }: { users: User[]; doors: Door[]; permissions: Permission[]; onCancel: () => void; onSave: (permission: Permission) => void }) {
+  const [userId, setUserId] = useState("");
+  const [doorId, setDoorId] = useState("");
+  const [validFrom, setValidFrom] = useState("");
+  const [validUntil, setValidUntil] = useState("");
+  const [error, setError] = useState("");
+  const user = users.find((item) => item.id === userId);
+  const door = doors.find((item) => item.id === doorId);
+
+  const validateAndSave = () => {
+    if (!userId || !doorId || !validFrom || !validUntil) {
+      setError("Choose a user, door, start, and end time.");
+      return;
+    }
+    if (new Date(validUntil) <= new Date(validFrom)) {
+      setError("End time must be later than start time.");
+      return;
+    }
+    const overlap = permissions.some((permission) => permission.userId === userId && permission.doorId === doorId && (permission.status === "Active" || permission.status === "Expiring") && new Date(validFrom) < new Date(permission.validUntil.replace(" ", "T")));
+    if (overlap) {
+      setError("This user already has an overlapping active permission for this door.");
+      return;
+    }
+    const format = (value: string) => value.replace("T", " ").slice(0, 16);
+    onSave({ id: `P-${String(Date.now()).slice(-6)}`, userId, doorId, validFrom: format(validFrom), validUntil: format(validUntil), status: "Active" });
+  };
+
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <div className="modal form-modal" role="dialog" aria-modal="true" aria-labelledby="permission-title">
+        <div className="modal-header"><div><span className="breadcrumb">Access Permissions / Assign access</span><h2 id="permission-title">Assign access</h2></div><button className="icon-button" type="button" aria-label="Close" onClick={onCancel}>×</button></div>
+        <form onSubmit={(event) => { event.preventDefault(); validateAndSave(); }}>
+          <div className="form-grid">
+            <label>User *<select value={userId} onChange={(event) => setUserId(event.target.value)}><option value="">Select active user</option>{users.filter((item) => item.status === "Active").map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}</select></label>
+            <label>Door *<select value={doorId} onChange={(event) => setDoorId(event.target.value)}><option value="">Select active door</option>{doors.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}</select></label>
+            <label>Start date and time *<input type="datetime-local" value={validFrom} onChange={(event) => setValidFrom(event.target.value)} /></label>
+            <label>End date and time *<input type="datetime-local" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} /></label>
+          </div>
+          {user && door && validFrom && validUntil && <div className="permission-summary"><strong>Confirmation summary</strong><p>{user.name} can open {door.id} from {validFrom.replace("T", " ")} until {validUntil.replace("T", " ")}.</p></div>}
+          {error && <div className="field-error permission-error" role="alert">{error}</div>}
+          <div className="modal-actions"><button className="secondary-button" type="button" onClick={onCancel}>Cancel</button><button className="primary-button" type="submit">Save permission</button></div>
+        </form>
+      </div>
     </div>
   );
 }
