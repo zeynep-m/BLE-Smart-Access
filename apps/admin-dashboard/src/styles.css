@@ -61,6 +61,19 @@ td .department { color: #9CA3AF; font-size: 12px; margin-top: 3px; }
 .empty-state { min-height: 220px; display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; }
 .empty-state strong { font-size: 16px; }
 .empty-state span { color: #9CA3AF; }
+.permission-toolbar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.permission-toolbar label { display: grid; gap: 7px; color: #9CA3AF; font-size: 12px; }
+.permission-toolbar select { width: 100%; }
+.permission-status { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 6px 9px; font-size: 12px; font-weight: 800; }
+.permission-status.active { background: #12372E; color: #34D399; }
+.permission-status.expiring { background: #4A3621; color: #FBBF24; }
+.permission-status.expired, .permission-status.revoked { background: #2A2438; color: #9CA3AF; }
+.muted-row { opacity: .62; }
+.no-action { color: #9CA3AF; }
+.permission-summary { margin-top: 16px; border: 1px solid #2A2438; border-radius: 10px; background: #0E0B16; padding: 14px; }
+.permission-summary strong { color: #A78BFA; }
+.permission-summary p { margin: 8px 0 0; line-height: 1.6; }
+.permission-error { display: block; margin-top: 12px; }
 .empty-state button { min-height: 40px; margin-top: 8px; border: 1px solid #2A2438; border-radius: 9px; background: #181423; color: #A78BFA; }
 .table-footer { display: flex; justify-content: space-between; color: #9CA3AF; font-size: 12px; padding: 12px 4px; }
 .modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(14, 11, 22, .78); }
@@ -96,5 +109,6 @@ td .department { color: #9CA3AF; font-size: 12px; margin-top: 3px; }
   .toolbar { align-items: stretch; flex-direction: column; }
   .search-field { max-width: none; }
   .form-grid { grid-template-columns: 1fr; }
+  .permission-toolbar { grid-template-columns: 1fr; }
   .form-grid label:first-child, .form-grid label:nth-child(5) { grid-column: auto; }
 }
