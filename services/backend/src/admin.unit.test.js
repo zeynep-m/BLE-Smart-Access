@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { toApiLog, isLogId } from "./access-logs/access-logs.js";
-import { deriveDoorKeyHex, toApiDoor, validateDoorCreate, validateDoorUpdate } from "./doors/doors.js";
+import { toApiDoor, validateDoorCreate, validateDoorUpdate } from "./doors/doors.js";
 import { decodeCursor, encodeCursor, readQuery } from "./lib/query.js";
-import { toApiPermission, validatePermissionCreate, validatePermissionUpdate } from "./permissions/permissions.js";
+import { fromScheduleRule, toApiPermission, toScheduleRule, validatePermissionCreate, validatePermissionUpdate } from "./permissions/permissions.js";
 
 const fields = (fn) => {
   try {
@@ -39,16 +39,6 @@ describe("door input", () => {
     assert.deepEqual(fields(() => validateDoorUpdate({ status: "gone" })), ["status"]);
     assert.deepEqual(validateDoorUpdate({ status: "maintenance", location: "  " }), { status: "maintenance", location: null });
     assert.deepEqual(fields(() => validateDoorCreate({ name: "A", deviceId: "ACD-0001", status: "active" })), ["status"]);
-  });
-
-  test("door key matches CE protocol/keys.js deriveDoorKey", () => {
-    // Vector from ce-access-core: deriveDoorKey(Buffer.alloc(32, 0xab), 7)
-    assert.equal(
-      deriveDoorKeyHex("ab".repeat(32), 7),
-      "8483f50c484ca9ec49b8af6159a596a2bade68901a525ef33c51dcbed1af3b9a",
-    );
-    assert.equal(deriveDoorKeyHex(undefined, 7), undefined);
-    assert.throws(() => deriveDoorKeyHex("abcd", 7), /32 bytes/);
   });
 
   test("row maps to the Door schema", () => {
@@ -96,7 +86,16 @@ describe("permission input", () => {
     const row = { grant_id: "g", user_id: USER, door_id: DOOR, schedule_rule: {}, valid_from: "2026-11-21T08:00:00Z",
       valid_until: null, created_at: "2026-11-21T08:00:00Z", granted_by_user_id: USER };
     assert.equal(toApiPermission(row).schedule, null);
-    assert.deepEqual(toApiPermission({ ...row, schedule_rule: schedule }).schedule, schedule);
+    assert.deepEqual(toApiPermission({ ...row, schedule_rule: { always: true } }).schedule, null);
+  });
+
+  test("schedule is stored in the CE policy engine format and read back", () => {
+    const rule = toScheduleRule({ days: ["FRI", "MON"], startTime: "08:00", endTime: "18:00" });
+    assert.deepEqual(rule, { days: [1, 5], start: "08:00", end: "18:00", time_zone: "Europe/Istanbul" });
+    assert.deepEqual(toScheduleRule(null), {});
+    assert.deepEqual(fromScheduleRule(rule), { days: ["MON", "FRI"], startTime: "08:00", endTime: "18:00", timezone: "Europe/Istanbul" });
+    // rows written in the old API shape still read correctly
+    assert.deepEqual(fromScheduleRule(schedule), { ...schedule, timezone: "Europe/Istanbul" });
   });
 });
 

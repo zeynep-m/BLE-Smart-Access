@@ -1,5 +1,5 @@
 // Doors (SW-T10, SW-T4 /doors). A door has at most one active device (door_devices, migration 0003).
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { conflict, notFound, validationFailed } from "../auth/errors.js";
 import { inTransaction, iso, params, writeAudit } from "../lib/db.js";
 import { encodeCursor, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
@@ -70,15 +70,6 @@ export function validateDoorUpdate(body) {
   return changes;
 }
 
-// Door key = HMAC-SHA256(master, "ce-door-key/v1/<bleId>"), same as CE protocol/keys.js.
-// Returned once when the door is created, only if CE_MASTER_KEY (hex, 32+ bytes) is set.
-export function deriveDoorKeyHex(masterKeyHex, bleId) {
-  if (!masterKeyHex) return undefined;
-  const master = Buffer.from(masterKeyHex, "hex");
-  if (master.length < 32) throw new Error("CE_MASTER_KEY must be at least 32 bytes of hex");
-  return createHmac("sha256", master).update(`ce-door-key/v1/${bleId}`).digest("hex");
-}
-
 // ---------- database ----------
 
 const DOOR_SELECT = `
@@ -138,7 +129,7 @@ const revokeDoorCredentials = (client, doorId) =>
     [doorId],
   );
 
-export function createDoorHandlers({ pool, masterKeyHex = process.env.CE_MASTER_KEY }) {
+export function createDoorHandlers({ pool }) {
   return {
     async list({ query }) {
       const q = readQuery(query, { online: "boolean" });
@@ -183,10 +174,9 @@ export function createDoorHandlers({ pool, masterKeyHex = process.env.CE_MASTER_
           await audit(client, actor, "door.create", doorId, { name: input.name, deviceId: input.deviceId });
           return findDoor(client, doorId);
         });
-        const door = toApiDoor(row);
-        const doorKey = deriveDoorKeyHex(masterKeyHex, door.bleId);
-        if (doorKey) door.doorKey = doorKey;
-        return { status: 201, body: door, headers: { location: `/api/v1/doors/${doorId}` } };
+        // No doorKey here: per credential contract v2 the master key lives only in the CE security service,
+        // which provisions the door key (ce-door-key/v2/<door uuid>) at installation.
+        return { status: 201, body: toApiDoor(row), headers: { location: `/api/v1/doors/${doorId}` } };
       } catch (error) {
         if (error.code === "23505") throw conflict("This device is already registered");
         throw error;

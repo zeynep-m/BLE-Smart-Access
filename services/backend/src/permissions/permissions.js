@@ -77,8 +77,39 @@ function checkWindow(validFrom, validUntil) {
   }
 }
 
-const toScheduleRule = (schedule) =>
-  schedule ? { ...schedule, timezone: schedule.timezone ?? "Europe/Istanbul" } : {};
+// The CE policy engine reads schedule_rule in its own format (contracts/credentials/README.md):
+// {} = any time, or {"days": [1..7] (ISO, Mon = 1), "start": "HH:MM", "end": "HH:MM", "time_zone": "..."}.
+// The API uses the SW-T4 Schedule shape ("MON", startTime, endTime, timezone), so convert both ways.
+export const DEFAULT_TIMEZONE = "Europe/Istanbul";
+
+export function toScheduleRule(schedule) {
+  if (!schedule) return {};
+  return {
+    days: schedule.days.map((d) => DAYS.indexOf(d) + 1).sort((a, b) => a - b),
+    start: schedule.startTime,
+    end: schedule.endTime,
+    time_zone: schedule.timezone ?? DEFAULT_TIMEZONE,
+  };
+}
+
+// Returns null for "any time". Rules the API cannot express (windows, overnight) are shown as stored days/times
+// where possible; unknown shapes are returned as null only if they mean "any time".
+export function fromScheduleRule(rule) {
+  if (!rule || typeof rule !== "object" || Object.keys(rule).length === 0 || rule.always === true) return null;
+  if (Array.isArray(rule.days) && typeof rule.start === "string") {
+    return {
+      days: rule.days.map((n) => DAYS[n - 1]).filter(Boolean),
+      startTime: rule.start,
+      endTime: rule.end,
+      timezone: rule.time_zone ?? DEFAULT_TIMEZONE,
+    };
+  }
+  // Rows written before the CE format was adopted.
+  if (Array.isArray(rule.days) && typeof rule.startTime === "string") {
+    return { ...rule, timezone: rule.timezone ?? DEFAULT_TIMEZONE };
+  }
+  return null;
+}
 
 // ---------- database ----------
 
@@ -86,12 +117,11 @@ const SELECT = `SELECT grant_id, user_id, door_id, schedule_rule, valid_from, va
   granted_by_user_id, grant_status FROM access_grants`;
 
 export function toApiPermission(row) {
-  const rule = row.schedule_rule ?? {};
   return {
     id: row.grant_id,
     userId: row.user_id,
     doorId: row.door_id,
-    schedule: rule.days ? rule : null,
+    schedule: fromScheduleRule(row.schedule_rule),
     validFrom: iso(row.valid_from),
     validUntil: iso(row.valid_until),
     createdAt: iso(row.created_at),

@@ -104,7 +104,7 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
           failMode: "fail_secure", status: "active", online: false },
       );
       assert.equal(typeof door.bleId, "number");
-      assert.equal(door.doorKey, undefined, "no door key without CE_MASTER_KEY");
+      assert.equal(door.doorKey, undefined, "door keys are provisioned by the CE service, not the backend");
     });
 
     test("same device twice gives 409; invalid body gives 400 with all fields", async () => {
@@ -199,6 +199,9 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       assert.deepEqual(permission.schedule, { ...weekdays, timezone: "Europe/Istanbul" });
       assert.equal(permission.createdBy, adminId);
       assert.equal(permission.validUntil, "2099-01-01T00:00:00.000Z");
+      // The CE policy engine reads this column, so it must be in the CE format.
+      const { rows } = await pool.query("SELECT schedule_rule FROM access_grants WHERE grant_id = $1", [permission.id]);
+      assert.deepEqual(rows[0].schedule_rule, { days: [1, 2, 3], start: "08:00", end: "18:00", time_zone: "Europe/Istanbul" });
     });
 
     test("second active permission for the same user and door gives 409", async () => {
