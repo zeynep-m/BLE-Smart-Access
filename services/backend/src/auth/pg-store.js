@@ -18,6 +18,8 @@ const toUser = (row) =>
     updatedAt: row.updated_at,
   };
 
+export const toUserRow = (row) => (row ? toUser(row) : null);
+
 const toRefresh = (row) =>
   row && {
     sessionId: row.session_id,
