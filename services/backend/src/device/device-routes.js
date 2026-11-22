@@ -16,6 +16,27 @@ const REVOCATION_WINDOW = "24 hours"; // credentials live 60 s, doors count as o
 const TAG = /^[0-9a-f]{64}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const ROUTE = /^\/api\/v1\/doors\/([^/]+)\/(logs|revocations)\/?$/;
+// The revocation request is not authenticated (OQ-8, see openapi.yaml), so it is rate limited per door.
+// A door pulls about once a minute; 30 per minute leaves room for retries.
+export const REVOCATION_LIMIT = { max: 30, windowMs: 60_000 };
+
+export function createDoorRateLimiter({ max, windowMs }, now = () => Date.now()) {
+  const hits = new Map();
+  return function check(doorId) {
+    const at = now();
+    const recent = (hits.get(doorId) ?? []).filter((t) => at - t < windowMs);
+    if (recent.length >= max) {
+      const retryAfter = Math.ceil((recent[0] + windowMs - at) / 1000);
+      hits.set(doorId, recent);
+      throw new ApiError(429, "RATE_LIMITED", "Too many revocation list requests for this door", {
+        headers: { "retry-after": String(Math.max(retryAfter, 1)) },
+      });
+    }
+    recent.push(at);
+    hits.set(doorId, recent);
+    if (hits.size > 10_000) hits.delete(hits.keys().next().value); // bound memory
+  };
+}
 
 const badTag = () => new ApiError(401, "UNAUTHORIZED", "Batch signature is missing or invalid");
 
@@ -53,12 +74,15 @@ function mapCeError(error) {
   return ceUnavailable();
 }
 
+// The door may report RSSI with decimals (the simulator does); the column is SMALLINT.
+const toDbm = (value) => (typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null);
+
 const EVENT_COLUMNS = [
   "event_id", "door_id", "device_id", "device_sequence", "user_id", "credential_ref", "decision", "reason_code",
   "occurred_at_device", "time_source", "rssi_dbm", "offline_review_required", "device_boot_id",
 ];
 
-export function createDeviceHandlers({ pool, ce }) {
+export function createDeviceHandlers({ pool, ce, limitRevocations = createDoorRateLimiter(REVOCATION_LIMIT) }) {
   return {
     async uploadLogs({ doorRef, request }) {
       const tag = request.headers["x-ce-tag"];
@@ -86,7 +110,7 @@ export function createDeviceHandlers({ pool, ce }) {
             `INSERT INTO access_events (${EVENT_COLUMNS.join(", ")}, received_at_server)
              VALUES (${EVENT_COLUMNS.map((_, i) => `$${i + 1}`).join(", ")}, $${EVENT_COLUMNS.length + 1})
              ON CONFLICT DO NOTHING RETURNING event_id`,
-            [...EVENT_COLUMNS.map((c) => event[c] ?? null), receivedAt],
+            [...EVENT_COLUMNS.map((c) => (c === "rssi_dbm" ? toDbm(event[c]) : event[c] ?? null)), receivedAt],
           );
           if (!rows[0]) continue;
           inserted += 1;
@@ -119,6 +143,7 @@ export function createDeviceHandlers({ pool, ce }) {
         throw validationFailed([{ field: "nonce", issue: "must be 32 lower-case hex characters" }]);
       }
       const device = await findActiveDevice(pool, doorRef);
+      limitRevocations(device.door_id);
       // Users with a grant on this door who were disabled, or whose grant here was revoked, recently.
       const { rows } = await pool.query(
         `SELECT user_id::text FROM (
@@ -146,8 +171,8 @@ export function createDeviceHandlers({ pool, ce }) {
   };
 }
 
-export function createDeviceRoutes({ pool, ce = createCeClient() }) {
-  const handlers = createDeviceHandlers({ pool, ce });
+export function createDeviceRoutes({ pool, ce = createCeClient(), limitRevocations }) {
+  const handlers = createDeviceHandlers({ pool, ce, limitRevocations });
   return async function handleDeviceRoute(request, response) {
     const url = new URL(request.url, "http://localhost");
     const match = ROUTE.exec(url.pathname);

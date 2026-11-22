@@ -266,3 +266,16 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
     });
   });
 });
+
+describe("revocation rate limit", () => {
+  test("30 requests per minute per door, then 429 with Retry-After; other doors are not affected", async () => {
+    const { createDoorRateLimiter } = await import("./device-routes.js");
+    let now = 0;
+    const check = createDoorRateLimiter({ max: 30, windowMs: 60_000 }, () => now);
+    for (let i = 0; i < 30; i += 1) check("door-a");
+    assert.throws(() => check("door-a"), (e) => e.status === 429 && e.headers["retry-after"] === "60");
+    check("door-b");
+    now = 60_001;
+    check("door-a");
+  });
+});
