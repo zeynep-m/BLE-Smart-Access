@@ -47,6 +47,20 @@ function validateLogin(body) {
   return { email: normalizeEmail(email), password, client };
 }
 
+// User access tokens must carry every claim from SW-T6 section 2 with the right type.
+// A token signed by our key but shaped differently (e.g. a future service token) is not a user token.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function hasUserClaims(claims) {
+  return (
+    typeof claims.sub === "string" && UUID.test(claims.sub) &&
+    typeof claims.sid === "string" && UUID.test(claims.sid) &&
+    Number.isInteger(claims.ver) && claims.ver > 0 &&
+    ["admin", "user"].includes(claims.role) &&
+    CLIENTS.includes(claims.client) &&
+    typeof claims.jti === "string"
+  );
+}
+
 export function createAuthService({ store, keys, limiter = createLoginLimiter(), now = () => new Date() }) {
   const nowSeconds = () => Math.floor(now().getTime() / 1000);
 
@@ -109,7 +123,7 @@ export function createAuthService({ store, keys, limiter = createLoginLimiter(),
       const row = await store.findRefreshToken(tokenHash);
       if (!row) throw tokenInvalid();
       const at = now();
-      if (row.usedAt || row.revokedAt) {
+      if (row.usedAt || row.revokedAt || row.sessionRevoked) {
         await store.revokeSession(row.sessionId, at);
         throw tokenInvalid("Refresh token was already used; please log in again");
       }
@@ -134,8 +148,11 @@ export function createAuthService({ store, keys, limiter = createLoginLimiter(),
     // Access-token check for every protected route (SW-T6 section 2, steps 1-3).
     async authenticate(token) {
       const claims = keys.verify(token, { nowSeconds: nowSeconds() });
+      if (!hasUserClaims(claims)) throw tokenInvalid();
       const user = await store.findUserById(claims.sub);
-      if (!user || user.status !== "active" || claims.ver < user.tokenVersion) {
+      // ver must equal the user's token_version: disabling a user, changing the role or
+      // "revoke access" bumps it, which kills every access token issued before.
+      if (!user || user.status !== "active" || claims.ver !== user.tokenVersion || claims.role !== apiRole(user.role)) {
         throw tokenInvalid();
       }
       return { claims, user };
