@@ -37,7 +37,10 @@ export function createMemoryAuthStore() {
       refreshTokens.set(key(row.tokenHash), { ...row, usedAt: null, revokedAt: null });
     },
     async findRefreshToken(tokenHash) {
-      return refreshTokens.get(key(tokenHash)) ?? null;
+      const row = refreshTokens.get(key(tokenHash));
+      if (!row) return null;
+      const sessionRevoked = [...refreshTokens.values()].some((r) => r.sessionId === row.sessionId && r.revokedAt);
+      return { ...row, sessionRevoked };
     },
     async markRefreshTokenUsed(tokenHash, at) {
       const row = refreshTokens.get(key(tokenHash));

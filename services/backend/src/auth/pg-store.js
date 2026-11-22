@@ -26,6 +26,7 @@ const toRefresh = (row) =>
     expiresAt: row.expires_at,
     usedAt: row.used_at,
     revokedAt: row.revoked_at,
+    sessionRevoked: row.session_revoked,
   };
 
 export function createPgAuthStore(db) {
@@ -51,7 +52,14 @@ export function createPgAuthStore(db) {
       );
     },
     async findRefreshToken(tokenHash) {
-      const { rows } = await db.query("SELECT * FROM refresh_tokens WHERE token_hash = $1", [tokenHash]);
+      // session_revoked: once any token of the session was revoked, the whole session is dead,
+      // including a token that a parallel refresh inserted after the revocation.
+      const { rows } = await db.query(
+        `SELECT r.*, EXISTS (SELECT 1 FROM refresh_tokens s WHERE s.session_id = r.session_id AND s.revoked_at IS NOT NULL)
+           AS session_revoked
+         FROM refresh_tokens r WHERE r.token_hash = $1`,
+        [tokenHash],
+      );
       return toRefresh(rows[0]) ?? null;
     },
     async markRefreshTokenUsed(tokenHash, at) {
