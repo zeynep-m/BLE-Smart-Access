@@ -51,12 +51,12 @@ is a UTF-8 JSON object:
 {
   "version": 1,
   "type": "challenge",
-  "challenge": "base64url-encoded-16-byte-challenge"
+  "challenge": "base64url-22-character-challenge"
 }
 ```
 
 - `challenge` is the opaque 16-byte value that is copied into the CE credential
-  and encoded with base64url without padding.
+  and encoded with base64url without padding, producing 22 characters.
 - The door rotates challenges every 20 seconds, keeps the current challenge and
   the two previous challenges, and invalidates the ring after reboot, as
   specified by the credential contract.
@@ -103,8 +103,7 @@ Response:
   "type": "unlock_result",
   "request_id": "550e8400-e29b-41d4-a716-446655440000",
   "result": "granted",
-  "reason": null,
-  "door_reason": null
+  "reason": null
 }
 ```
 
@@ -117,11 +116,12 @@ Response field constraints:
 - `reason` is `null` for a granted request and is a stable machine-readable
   code otherwise: `invalid_payload`, `expired_credential`,
   `not_authorized`, `replayed_request`, `device_busy`, or `internal_error`.
-- `door_reason` is optional and is `null` for a granted request. When present
-  for a denied or error result, it contains the precise device code for logs
-  and support, such as `BAD_FORMAT`, `STALE_CHALLENGE`, `REPLAYED`, or
-  `RATE_LIMITED`. Clients must not use unknown `door_reason` values to change
-  the user-facing result.
+- The precise device reason is retained in the door access log and is not
+  exposed as an additional BLE response field. The mapping to the app-facing
+  `reason` is: `BAD_FORMAT` to `invalid_payload`,
+  `STALE_CHALLENGE` to `expired_credential`, `REPLAYED` to
+  `replayed_request`, `RATE_LIMITED` to `device_busy`, and all other
+  rejections to `not_authorized`.
 
 The device status characteristic uses UTF-8 JSON:
 
