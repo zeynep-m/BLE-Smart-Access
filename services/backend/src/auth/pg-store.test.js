@@ -54,4 +54,12 @@ describe("PostgreSQL auth store", { skip: !url && "TEST_DATABASE_URL is not set"
     await pool.query("UPDATE users SET token_version = token_version + 1 WHERE user_id = $1", [userId]);
     await assert.rejects(service.authenticate(third.accessToken), { code: "TOKEN_INVALID" });
   });
+
+  test("parallel refreshes with one token: exactly one wins and the session dies", async () => {
+    const { refreshToken } = await service.login({ email, password: "pg-test-password" });
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => service.refresh(refreshToken)));
+    const winners = results.filter((r) => r.status === "fulfilled");
+    assert.equal(winners.length, 1);
+    await assert.rejects(service.refresh(winners[0].value.refreshToken), { code: "TOKEN_INVALID" });
+  });
 });
