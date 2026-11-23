@@ -15,7 +15,8 @@ from sklearn.preprocessing import StandardScaler
 from .features import FEATURES, build_features
 
 
-MODEL_VERSION = "iforest-1"
+MODEL_VERSION = "iforest-2"           # 2: door-level identity, habits from history, multi-day features
+HISTORY_DAYS = 30                       # training events kept as context for scoring later batches
 SUSPICIOUS, ANOMALOUS = 0.5, 0.8       # risk thresholds for the contract's label enum
 FACTOR_TEXT = {
     "hour_sin": "unusual time of day", "hour_cos": "unusual time of day", "is_weekend": "weekend activity",
@@ -24,6 +25,10 @@ FACTOR_TEXT = {
     "hour_deviation": "far from the user's usual hour", "denials_10min": "many denials within 10 minutes",
     "events_2min": "burst of events within 2 minutes", "doors_2min": "several doors within 2 minutes",
     "log_gap_s": "unusual gap since previous event", "rssi": "unusual signal strength",
+    "is_revoked": "revoked identity tried to enter", "hours_outside_habit": "outside the user's usual hours",
+    "doors_10min": "several doors within 10 minutes", "denials_7d": "repeated denials over several days",
+    "denied_doors_7d": "denied at several doors over several days",
+    "off_habit_7d": "outside usual hours on several days", "multi_door_7d": "two doors within minutes, repeatedly",
 }
 
 
@@ -39,14 +44,17 @@ class RiskModel:
 
     def fit(self, logs: pd.DataFrame) -> "RiskModel":
         x = build_features(logs)[FEATURES].to_numpy()
+        t = pd.to_datetime(logs["time"], utc=True)
+        self.history = logs[t >= t.max() - pd.Timedelta(days=HISTORY_DAYS)].copy()
         self.scaler = StandardScaler().fit(x)
         self.forest = IsolationForest(n_estimators=self.n_estimators, contamination=self.contamination,
                                       random_state=self.seed).fit(self.scaler.transform(x))
         return self
 
-    def score(self, logs: pd.DataFrame) -> pd.DataFrame:
-        """Returns one row per event: risk in [0, 1] (higher = more unusual) and a flag."""
-        f = build_features(logs)
+    def score(self, logs: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.DataFrame:
+        """Returns one row per event: risk in [0, 1] (higher = more unusual) and a flag.
+        `history` (default: the training window) is context for habits and multi-day patterns."""
+        f = build_features(logs, self.history if history is None else history)
         z = self.scaler.transform(f[FEATURES].to_numpy())
         raw = -self.forest.score_samples(z)                 # higher = more anomalous
         flagged = self.forest.predict(z) == -1

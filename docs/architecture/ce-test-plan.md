@@ -17,7 +17,8 @@
 | Revocation reaches the door, survives reboot, rejects rollback | `test_sync.py`, `test_access_flow.py` | ✅ |
 | Hybrid policy: offline events flagged, `deny` doors refuse when offline | `test_door.py`, `test_access_flow.py` | ✅ |
 | **Risk & assistant** | | |
-| Detection ≥ 85 %, false positives ≤ 10 % | `python -m ce_analytics.evaluate` | ⚠️ passes (100 % / 3.5 %), but the synthetic anomalies are too easy; make them subtler |
+| Detection ≥ 85 %, false positives ≤ 10 % | `python -m ce_analytics.evaluate` (part 1) | ✅ about 90 % / 5 % on synthetic data with subtle anomalies · repeat on real logs (ML task 17) |
+| Slow and stealthy campaigns noticed (ML task 18) | `python -m ce_analytics.evaluate` (part 2), `tests/test_slow_attacks.py`, [scenarios](ce-slow-attack-scenarios.md) | ⚠️ 81 % of campaigns at 3.3 % false positives; account sharing 50 %, time drift 60 % |
 | 10,000 records scored < 30 s | `python -m ce_analytics.evaluate` | ✅ (~0.4 s) |
 | No unsupported or fabricated answers | `services/analytics-assistant/tests` | ✅ |
 
@@ -26,7 +27,7 @@
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
 python -m pytest services/security/tests                 # 74 unit tests
-python -m pytest services/analytics-assistant/tests      # 8 tests
+python -m pytest services/analytics-assistant/tests      # 16 tests
 python -m pytest tests/integration/ce_access_flow        # 8 end-to-end tests
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
 python tests/integration/ce_access_flow/demo.py
