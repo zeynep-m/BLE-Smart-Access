@@ -15,7 +15,7 @@ from ce_analytics.model import RiskModel  # noqa: E402
 from ce_analytics.sources import FrameSource, from_access_logs, RestSource  # noqa: E402
 
 LOGS = generate(days=7, seed=3)
-USER = LOGS.user_id.iloc[0]
+USER = LOGS.user_id.dropna().iloc[0]           # some door events have no user (unverified credential)
 DOOR = DOORS[3]
 
 
@@ -109,7 +109,8 @@ def test_grounding_check_catches_fabricated_numbers():
 
 def test_http_api_scores_posted_events_and_answers(monkeypatch):
     c = TestClient(create_app(internal_token="t"))
-    events = [{"id": r.event_id, "doorId": r.door_id, "userId": r.user_id, "decision": r.event,
+    events = [{"id": r.event_id, "doorId": r.door_id, "userId": None if pd.isna(r.user_id) else r.user_id,
+               "decision": r.event,
                "reasonCode": r.reason, "occurredAt": pd.Timestamp(r.time).isoformat(), "rssi": r.rssi}
               for r in LOGS.head(400).itertuples()]
     assert c.post("/internal/v1/risk/score", json={"events": events}).status_code == 401
