@@ -56,4 +56,4 @@ The report targets (part 1: detection ≥ 85 %, false positives ≤ 10 %, 10,000
 
 - Synthetic: these are attacks we thought of, so the numbers are optimistic until task 17 repeats them on logs that went through the real door and backend.
 - `account_sharing` and `time_drift` remain the hardest: half of the sharing campaigns and 40 % of the drift campaigns go unnoticed, and their first days are rarely flagged. Detection grows with the length of the campaign.
-- The risk value is normalised per scored batch (1st-99th percentile). For the incremental job of task 16, where a batch can hold a handful of events, normalisation should be fixed at training time; this does not affect the `flagged` decision measured here.
+- ~~The risk value is normalised per scored batch.~~ Fixed in `iforest-3` (ML task 16): the scale is set at training time, so small batches score the same; the `flagged` decision measured here is unchanged.

@@ -84,10 +84,10 @@ class RestSource:
     HTTP function (method, url, headers, body) -> parsed JSON; tests replace it."""
 
     def __init__(self, base_url: str, token: str = "", *, client_id: str = "", client_secret: str = "",
-                 path: str = "/api/v1/access-logs", hours: int | None = None,
+                 path: str = "/api/v1/access-logs", hours: int | None = None, since: str | None = None,
                  fetch: Callable[[str, str, dict, bytes | None], dict] | None = None,
                  clock: Callable[[], float] = time.time):
-        self.base_url, self.path, self.hours = base_url.rstrip("/"), path, hours
+        self.base_url, self.path, self.hours, self.since = base_url.rstrip("/"), path, hours, since
         self._static_token, self.client_id, self.client_secret = token, client_id, client_secret
         self._fetch = fetch or _urllib_fetch
         self._clock = clock
@@ -112,7 +112,9 @@ class RestSource:
             query = {"limit": PAGE_LIMIT}
             if cursor:
                 query["cursor"] = cursor
-            if self.hours:
+            if self.since:
+                query["from"] = self.since
+            elif self.hours:
                 since = pd.Timestamp.now("UTC").floor("s") - pd.Timedelta(hours=self.hours)
                 query["from"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
             page = self._fetch("GET", f"{self.base_url}{self.path}?{urllib.parse.urlencode(query)}",
@@ -122,6 +124,12 @@ class RestSource:
             if not cursor:
                 return from_access_logs(rows)
         raise RuntimeError("access-logs pagination did not end")
+
+    def post_json(self, path: str, body) -> dict:
+        """Authenticated JSON POST to the backend (used to write risk scores, scope risk:write)."""
+        return self._fetch("POST", f"{self.base_url}{path}",
+                           {"Authorization": f"Bearer {self._bearer()}", "Content-Type": "application/json"},
+                           json.dumps(body).encode())
 
 
 def _urllib_fetch(method: str, url: str, headers: dict, body: bytes | None) -> dict:
