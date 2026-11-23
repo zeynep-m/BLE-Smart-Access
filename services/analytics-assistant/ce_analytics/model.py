@@ -15,9 +15,10 @@ from sklearn.preprocessing import StandardScaler
 from .features import FEATURES, build_features
 
 
-MODEL_VERSION = "iforest-2"           # 2: door-level identity, habits from history, multi-day features
+MODEL_VERSION = "iforest-3"           # 3: risk calibrated at training time (2: door-level identity, history)
 HISTORY_DAYS = 30                       # training events kept as context for scoring later batches
 SUSPICIOUS, ANOMALOUS = 0.5, 0.8       # risk thresholds for the contract's label enum
+ANOMALOUS_QUANTILE = 0.995             # "anomalous": more unusual than 199 of 200 training events
 FACTOR_TEXT = {
     "hour_sin": "unusual time of day", "hour_cos": "unusual time of day", "is_weekend": "weekend activity",
     "is_denied": "access was denied", "is_security_reason": "security-related denial reason",
@@ -30,6 +31,18 @@ FACTOR_TEXT = {
     "denied_doors_7d": "denied at several doors over several days",
     "off_habit_7d": "outside usual hours on several days", "multi_door_7d": "two doors within minutes, repeatedly",
 }
+
+
+def calibrate(raw: np.ndarray, anchors: tuple[float, float, float]) -> np.ndarray:
+    """Raw Isolation Forest scores -> risk in [0, 1], on a scale fixed at training time, so an
+    event gets the same risk whether it is scored alone or in a batch of thousands.
+    anchors = (training median, the forest's flag threshold, training 99.5th percentile) map to
+    0, 0.5 and 0.8: risk >= 0.5 is exactly "flagged", >= 0.8 is rarer than 1 in 200 training events.
+    Above the last anchor the 0.5-0.8 slope continues, clipped at 1."""
+    med, thr, top = anchors
+    lower = (raw - med) / max(thr - med, 1e-9) * SUSPICIOUS
+    upper = SUSPICIOUS + (raw - thr) / max(top - thr, 1e-9) * (ANOMALOUS - SUSPICIOUS)
+    return np.clip(np.where(raw < thr, lower, upper), 0.0, 1.0)
 
 
 def label_for(risk: float) -> str:
@@ -47,8 +60,12 @@ class RiskModel:
         t = pd.to_datetime(logs["time"], utc=True)
         self.history = logs[t >= t.max() - pd.Timedelta(days=HISTORY_DAYS)].copy()
         self.scaler = StandardScaler().fit(x)
+        z = self.scaler.transform(x)
         self.forest = IsolationForest(n_estimators=self.n_estimators, contamination=self.contamination,
-                                      random_state=self.seed).fit(self.scaler.transform(x))
+                                      random_state=self.seed).fit(z)
+        raw = -self.forest.score_samples(z)
+        thr = -self.forest.offset_                           # predict() flags raw > thr
+        self.anchors = (float(np.median(raw)), float(thr), float(max(np.quantile(raw, ANOMALOUS_QUANTILE), thr + 1e-6)))
         return self
 
     def score(self, logs: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -58,8 +75,7 @@ class RiskModel:
         z = self.scaler.transform(f[FEATURES].to_numpy())
         raw = -self.forest.score_samples(z)                 # higher = more anomalous
         flagged = self.forest.predict(z) == -1
-        lo, hi = np.percentile(raw, [1, 99])
-        risk = np.clip((raw - lo) / max(hi - lo, 1e-9), 0, 1)
+        risk = calibrate(raw, self.anchors)
         absz = np.abs(z)
         order = np.argsort(-absz, axis=1)[:, :3]
         factors = []
@@ -70,6 +86,10 @@ class RiskModel:
                 if absz[i, j] >= 1.5 and text not in names:
                     names.append(text)
             factors.append(names)
+        risk = risk.round(3)
         return pd.DataFrame({"event_id": logs.loc[f.index, "event_id"].to_numpy(),
-                             "risk": risk.round(3), "flagged": flagged,
-                             "risk_label": [label_for(r) for r in risk], "top_factors": factors}, index=f.index)
+                             "risk": risk, "flagged": flagged,
+                             # the label follows the forest's own decision; risk only separates the extremes
+                             "risk_label": [("anomalous" if r >= ANOMALOUS else "suspicious") if fl else "normal"
+                                            for r, fl in zip(risk, flagged)],
+                             "top_factors": factors}, index=f.index)
