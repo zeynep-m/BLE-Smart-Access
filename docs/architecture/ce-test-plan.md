@@ -5,6 +5,7 @@
 | **Authentication** | | |
 | Replay resistance: 0 successful entries over ≥ 50 replays (in window, after expiry, after rotation, other door) | `services/security/tests/test_door.py::test_replay_suite_zero_successful_replays_in_50_cases` | ✅ simulator · repeat on hardware (CE-T21) |
 | Every door check rejects with its own reason | `test_door.py`, `firmware/esp32-c3/host_test` (54 steps; C agrees with Python step by step) | ✅ |
+| Man-in-the-middle on BLE and on the door's Wi-Fi: changed, spliced, delayed, redirected, copied credentials; tampered or replayed revocation lists and log batches | `services/security/tests/test_mitm.py`, [results](ce-mitm-tests.md) | ✅ simulator · ⚠️ forged log-upload ack deletes records (OQ-13) · unchanged relay near the door bounded only by RSSI and 60 s · repeat on hardware (CE-T21) |
 | Crypto timing on the ESP32-C3 | needs the board | ⏳ CE-T12 |
 | Proximity: ≥ 95 % accepted at the intended distance, ≥ 95 % rejected at 2× | threshold logic tested; calibration needs the board | ⏳ CE-T12 (OQ-9) |
 | **Policy** | | |
@@ -29,7 +30,7 @@
 
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
-python -m pytest services/security/tests                 # 74 unit tests
+python -m pytest services/security/tests                 # 89 unit tests + 1 known gap (xfail)
 python -m pytest services/analytics-assistant/tests      # 29 tests
 python -m pytest tests/integration/ce_access_flow        # 8 end-to-end tests
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
