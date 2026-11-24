@@ -54,9 +54,10 @@ class RiskModel:
     contamination: float = 0.05     # expected share of unusual events; a prior, not tuned on labels
     n_estimators: int = 300
     seed: int = 42
+    features: tuple[str, ...] = tuple(FEATURES)   # a subset is used only by the sensitivity analysis
 
     def fit(self, logs: pd.DataFrame) -> "RiskModel":
-        x = build_features(logs)[FEATURES].to_numpy()
+        x = build_features(logs)[list(self.features)].to_numpy()
         t = pd.to_datetime(logs["time"], utc=True)
         self.history = logs[t >= t.max() - pd.Timedelta(days=HISTORY_DAYS)].copy()
         self.scaler = StandardScaler().fit(x)
@@ -72,7 +73,7 @@ class RiskModel:
         """Returns one row per event: risk in [0, 1] (higher = more unusual) and a flag.
         `history` (default: the training window) is context for habits and multi-day patterns."""
         f = build_features(logs, self.history if history is None else history)
-        z = self.scaler.transform(f[FEATURES].to_numpy())
+        z = self.scaler.transform(f[list(self.features)].to_numpy())
         raw = -self.forest.score_samples(z)                 # higher = more anomalous
         flagged = self.forest.predict(z) == -1
         risk = calibrate(raw, self.anchors)
@@ -82,7 +83,7 @@ class RiskModel:
         for i in range(len(z)):
             names = []
             for j in order[i]:
-                text = FACTOR_TEXT[FEATURES[j]]
+                text = FACTOR_TEXT[self.features[j]]
                 if absz[i, j] >= 1.5 and text not in names:
                     names.append(text)
             factors.append(names)

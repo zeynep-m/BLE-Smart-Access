@@ -52,6 +52,8 @@ The score is still advisory only.
 
 The report targets (part 1: detection ≥ 85 %, false positives ≤ 10 %, 10,000 records < 30 s) still pass.
 
+How the result depends on the alarm budget, the training period and each feature, compared at equal false-positive rates: [ce-ml-sensitivity](ce-ml-sensitivity.md).
+
 ## Limitations
 
 - Synthetic: these are attacks we thought of, so the numbers are optimistic until task 17 repeats them on logs that went through the real door and backend.
