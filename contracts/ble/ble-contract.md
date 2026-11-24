@@ -38,7 +38,8 @@ UUIDs are reserved for this project and are not production signing keys or crede
 - The backend UUID values used in database rows are not sent over BLE. The
   firmware stores `device_ref` and the door `bleId` provisioned by the backend.
 - Neither identifier is proof of authorization. Authorization still requires
-  a valid, short-lived credential bound to the challenge, door, and device.
+  a valid, short-lived credential bound to the challenge and logical door.
+  The credential does not bind to a replaceable physical device.
 - No user identifier or stable mobile-device identifier is sent in the BLE
   request.
 
@@ -190,8 +191,9 @@ be large enough that compact JSON plus framing exceeds the default MTU.
 9. The device rejects malformed JSON, unsupported protocol versions, unknown
    message types, missing required fields, stale challenges, reused credential
    nonces, and reused request IDs with `invalid_payload` or
-   `replayed_request` as appropriate. It must not disclose credential-validation
-   details through additional BLE fields.
+   `replayed_request` as appropriate. A stale challenge maps to
+   `expired_credential`. It must not disclose credential-validation details
+   through additional BLE fields.
 
 ## Compatibility rules
 
