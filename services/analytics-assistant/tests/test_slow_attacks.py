@@ -87,3 +87,15 @@ def test_slow_campaigns_are_noticed_without_more_false_alarms():
     assert r["slow_campaign_detection"] >= 0.7
     camp = r["campaigns_by_kind"]["mean"]
     assert camp["slow_probe"] == 1 and camp["slow_forgery"] == 1 and camp["revoked_retry"] >= 0.75
+
+
+def test_sensitivity_analysis_compares_variants_at_the_same_false_positive_rate():
+    from ce_analytics.sensitivity import days_to_notice, run_case
+    base = run_case(seeds=(100,))
+    no_rssi = run_case(seeds=(100,), drop_rssi=True)
+    for r in (base, no_rssi):
+        assert 0 <= r["campaigns_at_matched_fp"] <= 1 and 0 <= r["quick_at_matched_fp"] <= 1
+    d = days_to_notice(base["_scored"])
+    assert set(SLOW_KINDS) <= set(d) and all(v[1] <= v[5] for v in d.values())
+    fewer = run_case(seeds=(100,), features=tuple(f for f in FEATURES if f != "rssi"))
+    assert "rssi" not in fewer["_scored"].columns and fewer["false_positives"] <= 0.10

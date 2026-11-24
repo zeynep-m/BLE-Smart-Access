@@ -10,6 +10,7 @@ Isolation Forest scoring and restricted query assistant. **Advisory only**: noth
 | `ce_analytics/evaluate.py` | detection rate, false positives, 10,000-record timing against Section 7.2; detection of slow campaigns per kind | CE-T14, ML task 18 |
 | `ce_analytics/sources.py` | contract `AccessLog` objects → analytics frame; reads `GET /api/v1/access-logs` with service-token auth and cursor paging | CE-T19 |
 | `ce_analytics/score_job.py` | scheduled job: new access logs → scores → `POST /api/v1/risk/scores` ([contract](../../contracts/api/ce-analytics-internal.md)) | ML task 16, SW-T33 |
+| `ce_analytics/sensitivity.py` | alarm budget, days to notice, training period, no RSSI, ablation, compared at equal false-positive rates ([results](../../docs/architecture/ce-ml-sensitivity.md)) | ML task 18 |
 | `ce_analytics/real_logs.py` | data check and evaluation of an `AccessLog` export (JSON or CSV, optional `label`/`scenario`) | ML task 17 |
 | `ce_analytics/assistant/` | permission-checked read-only functions, router, grounding check | CE-T15 |
 | `ce_analytics/api.py` | `POST /internal/v1/risk/score`, `POST /internal/v1/assistant/ask` | CE-T15, CE-T19 |
@@ -19,7 +20,7 @@ Isolation Forest scoring and restricted query assistant. **Advisory only**: noth
 ```sh
 cd services/analytics-assistant
 pip install -r requirements.txt
-python -m pytest                       # 28 tests
+python -m pytest                       # 29 tests
 python -m ce_analytics.generate_logs   # writes data/access_logs.csv (git-ignored)
 python -m ce_analytics.evaluate
 python -m ce_analytics.real_logs export.json      # check + evaluate an AccessLog export

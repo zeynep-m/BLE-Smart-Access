@@ -21,6 +21,7 @@
 | Slow and stealthy campaigns noticed (ML task 18) | `python -m ce_analytics.evaluate` (part 2), `tests/test_slow_attacks.py`, [scenarios](ce-slow-attack-scenarios.md) | ⚠️ 81 % of campaigns at 3.3 % false positives; account sharing 50 %, time drift 60 % |
 | 10,000 records scored < 30 s | `python -m ce_analytics.evaluate` | ✅ (~0.4 s) |
 | No unsupported or fabricated answers | `services/analytics-assistant/tests` | ✅ |
+| Sensitivity: alarm budget, days to notice, training period, ablation (ML task 18) | `python -m ce_analytics.sensitivity`, [results](ce-ml-sensitivity.md) | ✅ synthetic · repeat on real logs |
 | Scores written to the backend (ML task 16) | `tests/test_score_job.py` (fake backend: token, paging, batches, rejected ids, retries) | ✅ against the agreed contract · ⏳ against the real backend (SW-T33) |
 | Model on exported, real-format logs (ML task 17) | `python -m ce_analytics.real_logs <export>`, `tests/test_real_logs.py` | ⏳ waiting for the SW export (simulator + backend, labelled) |
 
@@ -29,7 +30,7 @@
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
 python -m pytest services/security/tests                 # 74 unit tests
-python -m pytest services/analytics-assistant/tests      # 28 tests
+python -m pytest services/analytics-assistant/tests      # 29 tests
 python -m pytest tests/integration/ce_access_flow        # 8 end-to-end tests
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
 python tests/integration/ce_access_flow/demo.py
