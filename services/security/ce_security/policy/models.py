@@ -20,6 +20,7 @@ class _Model(BaseModel):
 
 class UserContext(_Model):
     user_id: str
+    ble_id: int                              # users.ble_id (u32, immutable, goes into the credential)
     account_status: str                      # users.account_status: 'active' | 'disabled'
     revoked: bool = False                    # emergency revocation flag, if the backend keeps one
 
@@ -27,6 +28,7 @@ class UserContext(_Model):
 class DoorContext(_Model):
     # Every field is required: a context with a missing field must fail, never default to "allowed".
     door_id: str
+    ble_id: int                              # doors.ble_id
     door_status: str                         # doors.door_status
     device_id: Optional[str]                 # door_devices.device_id of the door's device (null = none)
     device_status: Optional[str]             # door_devices.device_status
@@ -60,13 +62,22 @@ class CheckAccessRequest(_Model):
     request_id: Optional[str] = None
     user_id: str                             # from the backend's verified JWT, never from the app body
     door_id: str                             # from the door's BLE advertisement
-    challenge: str                           # 32 hex characters, from the door's BLE advertisement
+    device_challenge: str                    # API `deviceChallenge`: 16 bytes, base64url, 22 characters
     context: AccessContext
+
+
+class IssuedCredential(_Model):
+    """API `AccessCredential`, ready to pass to the app."""
+    credential_id: str                       # 32 hex characters (hex of the 16-byte nonce)
+    door_id: str
+    issued_at: datetime
+    expires_at: datetime
+    blob: str                                # base64url, no padding, of the 80-byte credential
 
 
 class IssuanceRecord(_Model):
     """What the backend inserts into credential_issuances (status 'issued')."""
-    credential_id: str
+    credential_id: str                       # the same 16 bytes as a UUID
     user_id: str
     door_id: str
     device_id: Optional[str]
@@ -79,12 +90,10 @@ class IssuanceRecord(_Model):
 
 class CheckAccessResponse(_Model):
     request_id: Optional[str] = None
-    decision: Literal["ALLOW", "DENY"]
-    reason: str
+    decision: Literal["GRANTED", "DENIED"]
+    reason_code: str                         # API `ReasonCode`
     evaluated_at: datetime
-    detail: Optional[str] = None
-    credential: Optional[str] = None         # base64, 104 bytes, ALLOW only
-    credential_id: Optional[str] = None
-    expires_at: Optional[datetime] = None
+    detail: Optional[str] = None             # for logs and admins, never shown to the user
+    credential: Optional[IssuedCredential] = None
     matched_grant_id: Optional[str] = None
     issuance: Optional[IssuanceRecord] = None

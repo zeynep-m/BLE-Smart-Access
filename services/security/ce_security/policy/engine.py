@@ -12,21 +12,17 @@ atomically, by the backend's partial unique index on credential_issuances.
 
 from __future__ import annotations
 
-import base64
 import os
-import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from ..protocol.constants import CREDENTIAL_TTL_S, NONCE_LEN
+from ..protocol.constants import CHALLENGE_LEN, CREDENTIAL_TTL_S, NONCE_LEN
 from ..protocol.credential import CredentialFields, challenge_digest, encode_credential
-from ..protocol.keys import KEY_ID, canonical_uuid, derive_door_key
+from ..protocol.keys import KEY_ID, b64url_decode_exact, b64url_encode, canonical_uuid, check_ble_id, derive_door_key
 from ..protocol.reasons import PolicyReason
-from .models import CheckAccessRequest, CheckAccessResponse, GrantContext, IssuanceRecord
+from .models import CheckAccessRequest, CheckAccessResponse, GrantContext, IssuanceRecord, IssuedCredential
 from .schedule import ScheduleError, is_within_schedule
-
-_HEX_CHALLENGE = re.compile(r"^[0-9a-fA-F]{32}$")
 
 
 def utc_now() -> datetime:
@@ -64,12 +60,17 @@ class PolicyEngine:
         at = _aware(self.now())
 
         def deny(reason: PolicyReason, detail: str | None = None) -> CheckAccessResponse:
-            return CheckAccessResponse(request_id=req.request_id, decision="DENY", reason=reason.value,
+            return CheckAccessResponse(request_id=req.request_id, decision="DENIED", reason_code=reason.value,
                                        evaluated_at=at, detail=detail)
 
         user_id, door_id = _uuid_or_none(req.user_id), _uuid_or_none(req.door_id)
-        if user_id is None or door_id is None or not _HEX_CHALLENGE.match(req.challenge or ""):
-            return deny(PolicyReason.INVALID_REQUEST, "user_id and door_id must be UUIDs, challenge 32 hex chars")
+        try:
+            challenge = b64url_decode_exact(req.device_challenge, CHALLENGE_LEN)
+        except ValueError:
+            challenge = None
+        if user_id is None or door_id is None or challenge is None:
+            return deny(PolicyReason.INVALID_REQUEST,
+                        "user_id and door_id must be UUIDs, device_challenge 22 base64url characters")
         ctx = req.context
         if ctx.user is not None and _uuid_or_none(ctx.user.user_id) != user_id:
             return deny(PolicyReason.INVALID_REQUEST, "context.user does not match user_id")
@@ -87,10 +88,11 @@ class PolicyEngine:
         door = ctx.door
         if door is None:
             return deny(PolicyReason.DOOR_UNKNOWN)
+        # The contract has no separate code for a disabled door: DOOR_UNKNOWN, with the cause in `detail`.
         if door.door_status != "active":
-            return deny(PolicyReason.DOOR_DISABLED, f"door_status={door.door_status}")
+            return deny(PolicyReason.DOOR_UNKNOWN, f"door_status={door.door_status}")
         if door.device_id is None or _uuid_or_none(door.device_id) is None or door.device_status != "active":
-            return deny(PolicyReason.DOOR_DISABLED, f"no active device (device_status={door.device_status})")
+            return deny(PolicyReason.DOOR_UNKNOWN, f"no active device (device_status={door.device_status})")
 
         live = [g for g in ctx.grants if self._grant_is_live(g, door_id, at)]
         if not live:
@@ -108,14 +110,18 @@ class PolicyEngine:
                 break
         if matched is None:
             if not well_formed:              # every live grant is malformed: ignored, fail closed
-                return deny(PolicyReason.POLICY_INVALID, "; ".join(malformed))
+                return deny(PolicyReason.NO_PERMISSION, "malformed schedule: " + "; ".join(malformed))
             return deny(PolicyReason.OUTSIDE_SCHEDULE)
 
         out = ctx.outstanding_credential
         if out is not None and _aware(out.expires_at) > at:
             return deny(PolicyReason.OUTSTANDING_CREDENTIAL, f"credential {out.credential_id} valid until {out.expires_at.isoformat()}")
 
-        return self._issue(req, user_id, door_id, at, matched)
+        try:
+            user_ble, door_ble = check_ble_id(user.ble_id), check_ble_id(door.ble_id)
+        except ValueError:
+            return deny(PolicyReason.INVALID_REQUEST, "context ble_id missing or out of range")
+        return self._issue(req, user_id, door_id, user_ble, door_ble, challenge, at, matched)
 
     @staticmethod
     def _grant_is_live(g: GrantContext, door_id: str, at: datetime) -> bool:
@@ -127,32 +133,30 @@ class PolicyEngine:
             return False
         return g.valid_until is None or _aware(g.valid_until) > at
 
-    def _issue(self, req: CheckAccessRequest, user_id: str, door_id: str, at: datetime,
-               grant: GrantContext) -> CheckAccessResponse:
+    def _issue(self, req: CheckAccessRequest, user_id: str, door_id: str, user_ble: int, door_ble: int,
+               challenge: bytes, at: datetime, grant: GrantContext) -> CheckAccessResponse:
         nonce = self.random_bytes(NONCE_LEN)
-        challenge = bytes.fromhex(req.challenge)
         issued_at_s = int(at.timestamp())
         expires = at + timedelta(seconds=self.ttl_seconds)
         cred = encode_credential(
             CredentialFields(
-                user_id=uuid.UUID(user_id), door_id=uuid.UUID(door_id), challenge=challenge,
+                user_ble_id=user_ble, door_ble_id=door_ble, challenge=challenge,
                 nonce=nonce, issued_at=issued_at_s, ttl_seconds=self.ttl_seconds,
             ),
-            derive_door_key(self.master_key, door_id),
+            derive_door_key(self.master_key, door_ble),
         )
-        credential_id = str(uuid.UUID(bytes=nonce))
+        credential_id = nonce.hex()
         door = req.context.door
         return CheckAccessResponse(
             request_id=req.request_id,
-            decision="ALLOW",
-            reason=PolicyReason.OK.value,
+            decision="GRANTED",
+            reason_code=PolicyReason.OK.value,
             evaluated_at=at,
-            credential=base64.b64encode(cred).decode(),
-            credential_id=credential_id,
-            expires_at=expires,
+            credential=IssuedCredential(credential_id=credential_id, door_id=door_id, issued_at=at,
+                                        expires_at=expires, blob=b64url_encode(cred)),
             matched_grant_id=grant.grant_id,
             issuance=IssuanceRecord(
-                credential_id=credential_id, user_id=user_id, door_id=door_id,
+                credential_id=str(uuid.UUID(bytes=nonce)), user_id=user_id, door_id=door_id,
                 device_id=door.device_id if door else None,
                 challenge_digest=challenge_digest(challenge),
                 issued_at=at, expires_at=expires,

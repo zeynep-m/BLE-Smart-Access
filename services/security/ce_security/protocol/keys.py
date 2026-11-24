@@ -8,16 +8,20 @@ its own key and nothing else. The database never stores key material: only
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import re
 import uuid
 
-KEY_ID = "ce-door-key/v2"
+KEY_ID = "ce-door-key/v1"
 
 
 class MacLabel:
-    REVOCATION_LIST = "ce-revlist/v2"
-    LOG_BATCH = "ce-logbatch/v2"
+    REVOCATION_LIST = "ce-revlist/v1"
+    LOG_BATCH = "ce-logbatch/v1"
+    REVOCATION_REQUEST = "ce-revreq/v1"
+    LOG_ACK = "ce-logack/v1"                 # backend -> door: the ack of a log upload (OQ-13)     # door -> backend: proves a revocation-list fetch comes from the door (OQ-8)
 
 
 def canonical_uuid(value: str | uuid.UUID) -> str:
@@ -25,11 +29,34 @@ def canonical_uuid(value: str | uuid.UUID) -> str:
     return str(value if isinstance(value, uuid.UUID) else uuid.UUID(str(value)))
 
 
-def derive_door_key(master_key: bytes, door_id: str | uuid.UUID) -> bytes:
-    """32-byte key for one door: HMAC-SHA256(master, "ce-door-key/v2/<door uuid>")."""
+def b64url_decode_exact(value: str, n_bytes: int) -> bytes:
+    """Strict base64url without padding that decodes to exactly n_bytes."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ValueError("not base64url")
+    raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    if len(raw) != n_bytes or base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != value:
+        raise ValueError(f"must be exactly {n_bytes} bytes in canonical base64url")
+    return raw
+
+
+def b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def check_ble_id(value: int) -> int:
+    """users.ble_id / doors.ble_id: unsigned 32-bit, never 0."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 0xFFFFFFFF:
+        raise ValueError("ble id must be an integer in 1..4294967295")
+    return value
+
+
+def derive_door_key(master_key: bytes, door_ble_id: int) -> bytes:
+    """32-byte key for one door: HMAC-SHA256(master, "ce-door-key/v1/<bleId>").
+
+    Same derivation as the shared API contract (POST /doors, `doorKey`)."""
     if not isinstance(master_key, (bytes, bytearray)) or len(master_key) < 32:
         raise TypeError("master_key must be at least 32 bytes")
-    msg = f"{KEY_ID}/{canonical_uuid(door_id)}".encode()
+    msg = f"{KEY_ID}/{check_ble_id(door_ble_id)}".encode()
     return hmac.new(bytes(master_key), msg, hashlib.sha256).digest()
 
 
