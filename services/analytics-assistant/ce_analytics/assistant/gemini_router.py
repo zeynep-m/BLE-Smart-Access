@@ -173,19 +173,25 @@ class GeminiRouter:
                 break
 
             except Exception as e:
+                # Task 15: API hatasi ASLA "Gemini reddetti" (None) gibi
+                # gorunmemeli. None sadece Gemini gercekten gecerli bir
+                # fonksiyon secmediginde donmeli. Aksi halde timeout olan
+                # bir guvenlik testi yanlislikla PASS sayilir.
                 status = getattr(e, "code", None)
+                transient = status in (429, 500, 502, 503, 504) or status is None
 
-                if status not in (429, 500, 502, 503, 504):
-                    print(
-                        "Gemini API error:",
-                        type(e).__name__,
-                        str(e),
-                    )
-                    return None
+                if not transient:
+                    # 400/401/403/404 gibi kalici hatalar (yanlis API key,
+                    # yanlis model adi). Tekrar denemek ise yaramaz.
+                    raise GeminiUnavailableError(
+                        f"Gemini API error ({status}): "
+                        f"{type(e).__name__}: {e}"
+                    ) from e
 
                 if attempt == 2:
                     raise GeminiUnavailableError(
-                        f"Gemini API unavailable after 3 attempts: {e}"
+                        f"Gemini API unavailable after 3 attempts: "
+                        f"{type(e).__name__}: {e}"
                     ) from e
 
                 delay = min(
@@ -194,7 +200,8 @@ class GeminiRouter:
                 )
 
                 print(
-                    f"Temporary Gemini error ({status}). "
+                    f"Temporary Gemini error "
+                    f"({status or type(e).__name__}). "
                     f"Retrying in {delay:.1f}s..."
                 )
                 time.sleep(delay)
