@@ -2,71 +2,145 @@
 
 Every feature is computed from the access-log columns alone (no labels), so
 the same code runs on synthetic data now and on real logs later.
+
+Who did it: the door logs no user when it refused a credential before checking
+its signature (BAD_SIGNATURE, STALE_CHALLENGE, ...), so those events are grouped
+by door instead ("entity" = user id, or door:<door id> when the user is unknown).
+
+Habits (usual doors, usual hours) are learned from `history` (the training
+window kept by the model) plus the batch being scored, so one batch of a few
+days is judged against weeks of behaviour, and a slow attack cannot quietly
+become its own baseline.
 """
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
-SECURITY = {"REPLAYED", "BAD_SIGNATURE", "STALE_CHALLENGE", "WRONG_DOOR", "REVOKED"}
-POLICY = {"NO_PERMISSION", "OUTSIDE_SCHEDULE", "USER_REVOKED"}
+SECURITY = {"REPLAYED", "BAD_SIGNATURE", "STALE_CHALLENGE", "WRONG_DOOR", "REVOKED", "BAD_FORMAT", "RATE_LIMITED"}
+POLICY = {"NO_PERMISSION", "OUTSIDE_SCHEDULE", "USER_REVOKED", "USER_INACTIVE", "DOOR_DISABLED"}
+REVOKED_REASONS = {"USER_REVOKED", "REVOKED"}
 
 FEATURES = [
     "hour_sin", "hour_cos", "is_weekend", "is_denied", "is_security_reason", "is_policy_reason",
     "door_familiarity", "hour_deviation", "denials_10min", "events_2min", "doors_2min", "log_gap_s", "rssi",
+    # slow and stealthy attacks (CE ML task 18)
+    "is_revoked", "hours_outside_habit", "doors_10min", "denials_7d", "denied_doors_7d",
+    "off_habit_7d", "multi_door_7d",
 ]
 
+MIN_HABIT_EVENTS = 8          # fewer events than this: too little history to call an hour unusual
+OFF_HABIT_HOURS = 0.5         # an entry this far outside the usual band counts as a weak signal
 
-def _window_stats(df: pd.DataFrame, half: pd.Timedelta) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Per event, over the same user's events within +/- half of it: event count,
-    denial count, distinct doors. Centered windows are fine because scoring is
-    a batch job over past logs, not a real-time gate; they let every event of
-    a burst look like the burst, not only the last one."""
+
+def _prepare(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df["time"] = pd.to_datetime(df["time"], utc=True).dt.tz_convert("Europe/Istanbul")
+    user = df["user_id"].astype(object).where(df["user_id"].notna(), None)
+    df["entity"] = [u if u is not None else f"door:{d}" for u, d in zip(user, df["door_id"])]
+    return df
+
+
+def _windows(df: pd.DataFrame, half: pd.Timedelta) -> dict[str, np.ndarray]:
+    """Per event, over the same entity's events within +/- half of it: event count, denials,
+    distinct doors, distinct doors with a denial. Centered windows are fine because scoring is
+    a batch job over past logs, not a real-time gate; they let every event of a burst or of a
+    multi-day campaign look like the whole pattern, not only its last event.
+    `df` must be sorted by entity and time."""
     n = len(df)
-    count, denied, doors = np.zeros(n), np.zeros(n), np.zeros(n)
+    out = {k: np.zeros(n) for k in ("count", "denied", "doors", "denied_doors")}
     pos = {idx: i for i, idx in enumerate(df.index)}
-    for _, g in df.groupby("user_id", sort=False):
+    for _, g in df.groupby("entity", sort=False):
         t = g["time"].to_numpy(dtype="datetime64[ns]").astype("int64")
-        d = (g["event"] == "DENIED").to_numpy(dtype=float)
-        door = g["door_id"].to_numpy()
+        d = (g["event"] == "DENIED").to_numpy()
+        door = g["door_id"].astype(str).to_numpy()
         csum = np.concatenate([[0.0], np.cumsum(d)])
         lo = np.searchsorted(t, t - half.value, side="left")
         hi = np.searchsorted(t, t + half.value, side="right")
         for k, idx in enumerate(g.index):
-            i = pos[idx]
-            count[i] = hi[k] - lo[k]
-            denied[i] = csum[hi[k]] - csum[lo[k]]
-            doors[i] = len(set(door[lo[k]:hi[k]]))
-    return count, denied, doors
+            i, a, b = pos[idx], lo[k], hi[k]
+            out["count"][i] = b - a
+            out["denied"][i] = csum[b] - csum[a]
+            out["doors"][i] = len(set(door[a:b]))
+            out["denied_doors"][i] = len(set(door[a:b][d[a:b]]))
+    return out
 
 
-def build_features(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    df["time"] = pd.to_datetime(df["time"], utc=True).dt.tz_convert("Europe/Istanbul")
-    df = df.sort_values(["time", "event_id"], kind="stable")
+def _window_sum(df: pd.DataFrame, flag: np.ndarray, half: pd.Timedelta) -> np.ndarray:
+    """Per event, how many of the same entity's events within +/- half have `flag` set.
+    `df` sorted by entity and time; `flag` aligned with df's rows."""
+    out = np.zeros(len(df))
+    flag = np.asarray(flag, dtype=float)
+    start = 0
+    for _, g in df.groupby("entity", sort=False):
+        n = len(g)
+        t = g["time"].to_numpy(dtype="datetime64[ns]").astype("int64")
+        csum = np.concatenate([[0.0], np.cumsum(flag[start:start + n])])
+        lo = np.searchsorted(t, t - half.value, side="left")
+        hi = np.searchsorted(t, t + half.value, side="right")
+        out[start:start + n] = csum[hi] - csum[lo]
+        start += n
+    return out
 
-    hour = df["time"].dt.hour + df["time"].dt.minute / 60
-    f = pd.DataFrame(index=df.index)
+
+def build_features(df: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.DataFrame:
+    """One feature row per event of `df`, same index. `history`: earlier events of the same
+    deployment, used only as context (habits and multi-day windows), never returned."""
+    target = _prepare(df)
+    target["_orig"] = target.index                          # the caller's index, restored at the end
+    if history is not None and len(history):
+        past = _prepare(history)
+        past = past[~past["event_id"].isin(set(target["event_id"]))]
+        full = pd.concat([past.assign(_target=False), target.assign(_target=True)])
+    else:
+        full = target.assign(_target=True)
+    full = full.reset_index(drop=True).sort_values(["time", "event_id"], kind="stable")
+
+    hour = full["time"].dt.hour + full["time"].dt.minute / 60
+    f = pd.DataFrame(index=full.index)
     f["hour_sin"] = np.sin(2 * np.pi * hour / 24)
     f["hour_cos"] = np.cos(2 * np.pi * hour / 24)
-    f["is_weekend"] = (df["time"].dt.weekday >= 5).astype(float)
-    f["is_denied"] = (df["event"] == "DENIED").astype(float)
-    f["is_security_reason"] = df["reason"].isin(SECURITY).astype(float)
-    f["is_policy_reason"] = df["reason"].isin(POLICY).astype(float)
+    f["is_weekend"] = (full["time"].dt.weekday >= 5).astype(float)
+    f["is_denied"] = (full["event"] == "DENIED").astype(float)
+    f["is_security_reason"] = full["reason"].isin(SECURITY).astype(float)
+    f["is_policy_reason"] = full["reason"].isin(POLICY).astype(float)
+    f["is_revoked"] = full["reason"].isin(REVOKED_REASONS).astype(float)
 
-    # How usual is this door for this user, and this hour for this user?
-    pair = df.groupby(["user_id", "door_id"])["event_id"].transform("count")
-    total = df.groupby("user_id")["event_id"].transform("count")
+    # How usual is this door, and this hour, for this entity?
+    pair = full.groupby(["entity", "door_id"], dropna=False)["event_id"].transform("count")
+    total = full.groupby("entity")["event_id"].transform("count")
     f["door_familiarity"] = pair / total
-    med = hour.groupby(df["user_id"]).transform("median")
-    diff = (hour - med).abs()
+    by = hour.groupby(full["entity"])
+    diff = (hour - by.transform("median")).abs()
     f["hour_deviation"] = np.minimum(diff, 24 - diff)
+    # Distance (hours) outside the entity's usual 5th-95th percentile band: 0 inside the habit.
+    # Unlike the median, the band is not moved much by a handful of drifting entries.
+    lo, hi = by.transform(lambda h: h.quantile(0.05)), by.transform(lambda h: h.quantile(0.95))
+    outside = np.maximum(lo - hour, 0) + np.maximum(hour - hi, 0)
+    f["hours_outside_habit"] = outside.where(total >= MIN_HABIT_EVENTS, 0.0)
 
-    df = df.sort_values(["user_id", "time", "event_id"], kind="stable")
-    _, f.loc[df.index, "denials_10min"], _ = _window_stats(df, pd.Timedelta(minutes=10))
-    f.loc[df.index, "events_2min"], _, f.loc[df.index, "doors_2min"] = _window_stats(df, pd.Timedelta(minutes=2))
+    full = full.sort_values(["entity", "time", "event_id"], kind="stable")
+    w10m = _windows(full, pd.Timedelta(minutes=10))
+    w2m = _windows(full, pd.Timedelta(minutes=2))
+    w7d = _windows(full, pd.Timedelta(days=3.5))
+    f.loc[full.index, "denials_10min"] = w10m["denied"]
+    f.loc[full.index, "doors_10min"] = w10m["doors"]
+    f.loc[full.index, "events_2min"] = w2m["count"]
+    f.loc[full.index, "doors_2min"] = w2m["doors"]
+    f.loc[full.index, "denials_7d"] = w7d["denied"]
+    f.loc[full.index, "denied_doors_7d"] = w7d["denied_doors"]
+    # Slow attacks repeat a weak signal day after day: count it over the surrounding week.
+    week = pd.Timedelta(days=3.5)
+    off = (f.loc[full.index, "hours_outside_habit"] > OFF_HABIT_HOURS).to_numpy()
+    multi = (f.loc[full.index, "doors_10min"] >= 2).to_numpy()
+    f.loc[full.index, "off_habit_7d"] = _window_sum(full, off, week)
+    f.loc[full.index, "multi_door_7d"] = _window_sum(full, multi, week)
 
-    gap = df.groupby("user_id")["time"].diff().dt.total_seconds()
-    f["log_gap_s"] = np.log1p(gap.fillna(86_400).clip(lower=0))
-    f["rssi"] = df["rssi"].fillna(-60.0)
-    return f[FEATURES].sort_index()
+    gap = full.groupby("entity")["time"].diff().dt.total_seconds()
+    f["log_gap_s"] = np.log1p(gap.reindex(f.index).fillna(86_400).clip(lower=0))
+    f["rssi"] = pd.to_numeric(full["rssi"], errors="coerce").reindex(f.index).fillna(-60.0)
+
+    keep = full["_target"].reindex(f.index).to_numpy(dtype=bool)
+    out = f.loc[keep, FEATURES].astype(float)
+    out.index = full["_orig"].reindex(out.index).to_numpy()
+    return out.sort_index()

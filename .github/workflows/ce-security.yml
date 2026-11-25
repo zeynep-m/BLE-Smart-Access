@@ -1,0 +1,38 @@
+# CE security service: unit tests and the end-to-end flow with the other teams simulated.
+name: ce-security
+
+on:
+  pull_request:
+    paths:
+      - "services/security/**"
+      - "tests/integration/ce_access_flow/**"
+      - ".github/workflows/ce-security.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/security/**"
+      - "tests/integration/ce_access_flow/**"
+
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]      # most of the team develops on Windows
+        python: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r services/security/requirements-dev.txt
+      - name: Security service unit tests
+        run: python -m pytest services/security
+      - name: End-to-end flow
+        run: |
+          python -m pytest tests/integration/ce_access_flow
+          python tests/integration/ce_access_flow/demo.py
