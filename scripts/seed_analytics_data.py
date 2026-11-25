@@ -238,13 +238,13 @@ def generate_access_events(permissions):
                 allowed_pairs
             )
             decision = "granted"
-            reason_code = "ACCESS_GRANTED"
+            reason_code = "OK"  # contract ReasonCode (openapi.yaml)
         else:
             user_number, door_number = rng.choice(
                 denied_pairs
             )
             decision = "denied"
-            reason_code = "NO_ACTIVE_GRANT"
+            reason_code = "NO_PERMISSION"  # user has no grant for this door
 
         # Simulate normal and late-night activity
         is_off_hours = rng.random() < 0.12
