@@ -70,7 +70,11 @@ class Assistant:
         if clean != args:
             return Answer("I could not interpret that request.", name, args, None, True)
 
-        result = fn.run(self.source, **clean)
+        try:
+            result = fn.run(self.source, **clean)
+        except ValueError:
+            # Out-of-range arguments (e.g. days=0) are refused, not a crash.
+            return Answer("I could not interpret that request.", name, args, None, True)
         text = render(name, result)
         return Answer(text, name, clean, result, is_grounded(text, result))
 
@@ -103,6 +107,47 @@ def render(name: str, r: dict) -> str:
         rows = "; ".join(f"event {e['event_id']} (user {e['user_id']}, door {e['door_id']}, {e['reason']}, risk {e['risk']})"
                          for e in r["events"])
         return f"Most unusual events (advisory only): {rows}."
+
+    # Task 19 question types. Numbers are copied from `r` unchanged so the
+    # grounding check stays meaningful (no rounding, no percentages).
+    if name == "busiest_doors":
+        if not r["doors"]:
+            return f"No access attempts in the last {r['hours']} hours."
+        rows = ", ".join(f"door {d['door_id']} ({d['attempts']} attempts)" for d in r["doors"])
+        return f"Busiest doors in the last {r['hours']} hours: {rows}."
+    if name == "busiest_hours":
+        if not r["busiest_hours"]:
+            return f"No access attempts in the last {r['hours']} hours."
+        rows = ", ".join(f"hour {h['hour_utc']} UTC ({h['attempts']} attempts)" for h in r["busiest_hours"][:5])
+        return f"Busiest hours in the last {r['hours']} hours: {rows}."
+    if name == "repeated_denials":
+        if not r["users"]:
+            return f"No denied attempts in the last {r['hours']} hours."
+        rows = ", ".join(f"user {u['user_id']} ({u['denials']} denials)" for u in r["users"])
+        return f"Users with the most denials in the last {r['hours']} hours: {rows}."
+    if name == "door_denial_rates":
+        if not r["doors"]:
+            return f"No access attempts in the last {r['hours']} hours."
+        rows = ", ".join(f"door {d['door_id']}: {d['denied']} of {d['attempts']} denied (rate {d['denial_rate']})"
+                         for d in r["doors"])
+        return f"Denial rates in the last {r['hours']} hours: {rows}."
+    if name == "daily_access_trends":
+        if not r["daily"]:
+            return f"No access events in the last {r['days']} days."
+        rows = "; ".join(f"{d['date']}: {d['granted']} granted, {d['denied']} denied" for d in r["daily"])
+        return f"Daily access over the last {r['days']} days: {rows}."
+    if name == "after_hours_access":
+        return (f"In the last {r['hours']} hours, outside working hours {r['working_hours']} {r['timezone']}: "
+                f"{r['outside_attempts']} attempts, {r['outside_denied']} denied.")
+    if name == "user_access_summary":
+        return (f"User {r['user_id']} in the last {r['hours']} hours: {r['total']} attempts, "
+                f"{r['granted']} granted, {r['denied']} denied, {r['unique_doors']} different doors.")
+    if name == "suspicious_access_patterns":
+        if not r["patterns"]:
+            return f"No suspicious repeated denials in the last {r['hours']} hours."
+        rows = ", ".join(f"user {m['user_id']} ({m['denials_in_window']} denials within {m['window_minutes']} minutes)"
+                         for m in r["patterns"])
+        return f"Suspicious repeated denials in the last {r['hours']} hours: {rows}."
     return "Done."
 
 
