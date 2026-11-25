@@ -29,6 +29,8 @@ As agreed with Software Engineering: the CE service sends the scores; the backen
 
 The backend stores them in `risk_scores` (unique per `logId` and `modelVersion`), shows the latest as `AccessLog.riskScore`, rejects unknown `logId`s one by one while storing the rest, and pushes `risk-update` to the dashboard. Rejected ids are logged and not sent again. A new `modelVersion` scores the whole window again. `--dry-run --out scores.json` scores without sending.
 
+The assistant reads these stored scores back: when it reads logs through `GET /api/v1/access-logs`, `AccessLog.riskScore` becomes the risk table behind `top_risky_events` (same 0–1 scale; ≥ 0.5 suspicious, ≥ 0.8 anomalous), so it never re-runs the model. Logs without a score are left out of that list.
+
 ## `POST /internal/v1/assistant/ask`
 
 Request `{"question": "...", "conversationId": "..."?, "role": "admin" | "security", "events": [...]?}`. `role` is resolved by the backend from the dashboard user's JWT.

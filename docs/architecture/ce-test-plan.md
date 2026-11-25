@@ -31,7 +31,7 @@
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
 python -m pytest services/security/tests                 # 89 unit tests + 1 known gap (xfail)
-python -m pytest services/analytics-assistant/tests      # 29 tests
+python -m pytest services/analytics-assistant/tests      # 33 tests
 python -m pytest tests/integration/ce_access_flow        # 8 end-to-end tests
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
 python tests/integration/ce_access_flow/demo.py
