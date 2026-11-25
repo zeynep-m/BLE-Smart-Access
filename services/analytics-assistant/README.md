@@ -20,7 +20,7 @@ Isolation Forest scoring and restricted query assistant. **Advisory only**: noth
 ```sh
 cd services/analytics-assistant
 pip install -r requirements.txt
-python -m pytest                       # 29 tests
+python -m pytest                       # 33 tests
 python -m ce_analytics.generate_logs   # writes data/access_logs.csv (git-ignored)
 python -m ce_analytics.evaluate
 python -m ce_analytics.real_logs export.json      # check + evaluate an AccessLog export
