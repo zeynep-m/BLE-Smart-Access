@@ -1,3 +1,9 @@
+import sys
+from pathlib import Path
+
+# Live script (real Gemini API / local DB), not part of pytest.
+# Run from services/analytics-assistant:  .\.venv\Scripts\python.exe scripts\test_task19_gemini.py
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ce_analytics.assistant.gemini_router import (
     GeminiRouter,

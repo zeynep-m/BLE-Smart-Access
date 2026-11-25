@@ -135,6 +135,10 @@ def daily_access_trends(src: LogSource, days: int = 7) -> dict:
     return {"days": days, "daily": daily}
 
 
+# Door schedules are in local time (Istanbul), log times are stored in UTC.
+LOCAL_TZ = "Europe/Istanbul"
+
+
 def after_hours_access(
     src: LogSource, hours: int = 168,
     start_hour: int = 9, end_hour: int = 18
@@ -142,11 +146,11 @@ def after_hours_access(
     if not (0 <= start_hour < end_hour <= 24):
         raise ValueError("Invalid working hours")
     df = _since(src.records(), hours)
-    hour = df["time"].dt.hour
+    hour = df["time"].dt.tz_convert(LOCAL_TZ).dt.hour
     outside = df[(hour < start_hour) | (hour >= end_hour)]
     return {
         "hours": hours,
-        "timezone": "UTC",
+        "timezone": LOCAL_TZ,
         "working_hours": f"{start_hour:02d}:00-{end_hour:02d}:00",
         "outside_attempts": int(len(outside)),
         "outside_denied": int((outside["event"] == "DENIED").sum()),
@@ -272,7 +276,7 @@ REGISTRY: dict[str, Function] = {f.name: f for f in [
     ),
     Function(
         "after_hours_access",
-        "Access attempts outside working hours, using UTC.",
+        "Access attempts outside working hours, in local time (Europe/Istanbul).",
         {"hours": int, "start_hour": int, "end_hour": int},
         OPERATOR,
         after_hours_access,

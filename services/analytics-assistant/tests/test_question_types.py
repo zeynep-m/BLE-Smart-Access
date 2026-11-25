@@ -62,9 +62,13 @@ def test_daily_access_trends(source):
 
 
 def test_after_hours_access(source):
+    # Log times are UTC; working hours are Istanbul time (UTC+3).
+    # 08:00-10:00 UTC = 11:00-13:00 Istanbul (inside),
+    # 2026-11-19 22:00 UTC = 01:00 Istanbul (outside, denied).
     result = run("after_hours_access", source)
-    assert result["outside_attempts"] == 5
-    assert result["outside_denied"] == 4
+    assert result["timezone"] == "Europe/Istanbul"
+    assert result["outside_attempts"] == 1
+    assert result["outside_denied"] == 1
 
 
 def test_user_access_summary(source):

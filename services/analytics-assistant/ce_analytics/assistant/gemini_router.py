@@ -159,7 +159,7 @@ class GeminiRouter:
                             "For suspicious_access_patterns, the default "
                             "threshold is 3 and window_minutes is 10. "
                             "For after_hours_access, working hours are "
-                            "09:00 to 18:00 UTC by default. "
+                            "09:00 to 18:00 Europe/Istanbul local time by default. "
                             "Always ensure start_hour is less than end_hour."
                         ),
                         tools=[
