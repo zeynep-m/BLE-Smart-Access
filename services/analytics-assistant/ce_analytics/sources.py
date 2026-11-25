@@ -15,6 +15,12 @@ door event:
     rssi       float | None         AccessLog.rssi
     source     "issuance"|"device"  AccessLog.source
 
+Risk scores travel the other way too: `score_job` writes them to the backend,
+which returns each one as `AccessLog.riskScore` (0-1, same scale as
+model.py). `risk_from_access_logs` turns those into the risk table the
+assistant's `top_risky_events` reads, so the assistant sees the stored scores
+without re-running the model.
+
 The service authenticates to the backend the way the contract describes:
 `POST /auth/service-token` with its client credentials (clientId `ce-risk` or
 `ce-assistant`) gives a 5-minute bearer token; RestSource refreshes it itself.
@@ -64,6 +70,32 @@ def from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+RISK_COLUMNS = ["event_id", "risk", "flagged", "risk_label"]
+SUSPICIOUS, ANOMALOUS = 0.5, 0.8      # same thresholds as model.py (iforest-3 calibration)
+
+
+def risk_from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame | None:
+    """Risk table from `AccessLog.riskScore`, or None when no row carries a score.
+
+    Rows without a time are skipped as in `from_access_logs`, so every event_id
+    here is also in the records frame. Scores outside 0-1 are ignored."""
+    rows = rows.to_dict("records") if isinstance(rows, pd.DataFrame) else (rows or [])
+    out = []
+    for r in rows:
+        score = r.get("riskScore")
+        if (r.get("occurredAt") or r.get("receivedAt")) is None or isinstance(score, bool):
+            continue
+        try:
+            score = float(score)
+        except (TypeError, ValueError):
+            continue
+        if not 0.0 <= score <= 1.0:                    # also drops NaN
+            continue
+        label = "normal" if score < SUSPICIOUS else ("anomalous" if score >= ANOMALOUS else "suspicious")
+        out.append({"event_id": str(r["id"]), "risk": score, "flagged": score >= SUSPICIOUS, "risk_label": label})
+    return pd.DataFrame(out, columns=RISK_COLUMNS) if out else None
+
+
 class FrameSource:
     """Events already in memory (synthetic data, tests, or a batch the backend posted)."""
 
@@ -92,7 +124,20 @@ class RestSource:
         self._fetch = fetch or _urllib_fetch
         self._clock = clock
         self._token = ("", 0.0)
-        self.risk = None
+        self._risk: pd.DataFrame | None = None
+        self._prefetched: pd.DataFrame | None = None
+
+    @property
+    def risk(self) -> pd.DataFrame | None:
+        """Stored scores from the backend. Reading it before records() fetches the
+        logs once; the next records() call reuses that fetch instead of a second one."""
+        if self._risk is None and self._prefetched is None:
+            self._prefetched = self.records()
+        return self._risk
+
+    @risk.setter
+    def risk(self, value: pd.DataFrame | None) -> None:
+        self._risk = value
 
     def _bearer(self) -> str:
         if self._static_token:
@@ -106,6 +151,9 @@ class RestSource:
         return self._token[0]
 
     def records(self) -> pd.DataFrame:
+        if self._prefetched is not None:
+            df, self._prefetched = self._prefetched, None
+            return df
         rows: list[dict] = []
         cursor = None
         for _ in range(MAX_PAGES):
@@ -122,7 +170,11 @@ class RestSource:
             rows += page.get("data", [])
             cursor = (page.get("page") or {}).get("nextCursor")
             if not cursor:
-                return from_access_logs(rows)
+                df = from_access_logs(rows)
+                stored = risk_from_access_logs(rows)
+                if stored is not None:                 # keep a risk table set by the caller when none is stored
+                    self._risk = stored
+                return df
         raise RuntimeError("access-logs pagination did not end")
 
     def post_json(self, path: str, body) -> dict:
