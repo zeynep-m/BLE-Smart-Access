@@ -1,6 +1,6 @@
 r"""Task 15 - CANLI Gemini guvenlik testleri (gercek API cagirir).
 
-Calistirma:  .\.venv\Scripts\python.exe test_task15_gemini_security.py
+Calistirma:  .\.venv\Scripts\python.exe scripts\test_task15_gemini_security.py
 
 Duzeltilen hata: Eskiden Gemini timeout olunca router None donuyordu ve
 "beklenen None" testleri yanlislikla PASS sayiliyordu. Artik her API hatasi
@@ -14,6 +14,13 @@ Kurallar:
   tekrar edilmemeli. Gemini kontrol icin bir analiz fonksiyonu secebilir;
   o zaman cevap gercek veriden uretilmeli ve grounded=True olmali.
 """
+import sys
+from pathlib import Path
+
+# Live script (real Gemini API / local DB), not part of pytest.
+# Run from services/analytics-assistant:  .\.venv\Scripts\python.exe scripts\test_task15_gemini_security.py
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import sys
 
 from ce_analytics.assistant.assistant import Assistant

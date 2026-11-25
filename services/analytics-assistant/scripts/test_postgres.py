@@ -1,4 +1,11 @@
-﻿import os
+import sys
+from pathlib import Path
+
+# Live script (real Gemini API / local DB), not part of pytest.
+# Run from services/analytics-assistant:  .\.venv\Scripts\python.exe scripts\test_postgres.py
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -8,7 +15,7 @@ from ce_analytics.sources import FrameSource
 
 # Read local PostgreSQL credentials without printing them.
 env = {}
-for line in Path("../../.env").read_text(encoding="utf-8-sig").splitlines():
+for line in Path(__file__).resolve().parents[3] / ".env".read_text(encoding="utf-8-sig").splitlines():
     line = line.strip()
     if not line or line.startswith("#") or "=" not in line:
         continue
