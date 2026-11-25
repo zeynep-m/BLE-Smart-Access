@@ -6,6 +6,10 @@ backend that applies the dashboard user's permissions before forwarding the
 role here. Contract: contracts/api/ce-analytics-internal.md.
 
     CE_DEV_MODE=1 uvicorn ce_analytics.api:app --port 8200
+
+Router selection (CE-T14): set CE_ASSISTANT_ROUTER=gemini (and GEMINI_API_KEY)
+to answer with Gemini function calling; the default is the offline
+KeywordRouter, so the test suite never calls the real API.
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .assistant import Assistant, KeywordRouter
+from .assistant.assistant import Router
+from .assistant.gemini_router import GeminiRouter, GeminiUnavailableError
 from .model import MODEL_VERSION, RiskModel
 from .sources import FrameSource, LogSource, RestSource, from_access_logs
 
@@ -38,13 +44,22 @@ class AskRequest(BaseModel):
     events: list[dict] = Field(default_factory=list)
 
 
-def create_app(internal_token: str | None = None, source: LogSource | None = None) -> FastAPI:
+def make_router() -> Router:
+    """KeywordRouter by default; GeminiRouter when CE_ASSISTANT_ROUTER=gemini."""
+    if os.environ.get("CE_ASSISTANT_ROUTER", "keyword").lower() == "gemini":
+        return GeminiRouter(model=os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"))
+    return KeywordRouter()
+
+
+def create_app(internal_token: str | None = None, source: LogSource | None = None,
+               router: Router | None = None) -> FastAPI:
     token = internal_token or os.environ.get("CE_INTERNAL_TOKEN") or (
         DEV_INTERNAL_TOKEN if os.environ.get("CE_DEV_MODE") == "1" else None)
     if not token:
         raise RuntimeError("CE_INTERNAL_TOKEN is not set (or set CE_DEV_MODE=1 for local development)")
     backend_url = os.environ.get("CE_BACKEND_URL")
     backend_token = os.environ.get("CE_BACKEND_TOKEN", "")
+    router = router or make_router()
     app = FastAPI(title="CE analytics service", version="2.0.0")
     state: dict = {"risk": None}
 
@@ -88,7 +103,12 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
         src = events_source(req.events)
         if getattr(src, "risk", None) is None:
             src.risk = state["risk"]
-        ans = Assistant(KeywordRouter(), src, role=req.role).ask(req.question)
+        try:
+            ans = Assistant(router, src, role=req.role).ask(req.question)
+        except GeminiUnavailableError as e:
+            # Gemini down / timed out: say so instead of pretending the
+            # question was refused (CE-T15). Never leak the error text.
+            raise HTTPException(status_code=503, detail="assistant model is temporarily unavailable") from e
         return {"answer": ans.text, "conversationId": req.conversationId or uuid.uuid4().hex,
                 "functionsUsed": [ans.function] if ans.function else [], "data": ans.result,
                 "grounded": ans.grounded}
