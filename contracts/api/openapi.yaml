@@ -1891,8 +1891,7 @@ components:
           type: number
           minimum: 0
           maximum: 1
-          multipleOf: 0.001
-          description: Calibrated at training time; 0.5 is the model threshold and 0.8 is the training 99.5th percentile. Higher is more anomalous.
+          description: Calibrated at training time; values are sent with up to three decimal places. 0.5 is the model threshold and 0.8 is the training 99.5th percentile. Higher is more anomalous.
         label:
           type: string
           enum: [normal, suspicious, anomalous]
