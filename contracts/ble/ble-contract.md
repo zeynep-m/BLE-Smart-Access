@@ -8,6 +8,11 @@ This document defines the BLE transport and wire format shared by the mobile
 client, ESP32-C3 access device, and security layer. It does not define the
 credential-signing algorithm or authorization policy.
 
+The BLE credential is CE credential version 1: an opaque 80-byte value,
+encoded as base64url without padding when carried in JSON. Its internal binary
+layout is owned by CE; the transport exposes only the credential blob and the
+logical door binding.
+
 ## Transport
 
 - Bluetooth Low Energy GATT.
@@ -80,7 +85,7 @@ Request:
   "request_id": "550e8400-e29b-41d4-a716-446655440000",
   "device_ref": 123456789,
   "door_ble_id": 987654321,
-  "credential": "base64url-encoded-short-lived-credential"
+  "credential": "base64url-107-character-credential"
 }
 ```
 
@@ -93,8 +98,10 @@ Request field constraints:
 - `device_ref` and `door_ble_id` are the u32 BLE identifiers described above.
 - `credential` is the opaque, short-lived credential produced by the
   credential-issuance flow. Its internal fields and signature are defined by
-  the CE credential contract. The credential's challenge field must equal the
-  challenge most recently read from this device.
+  the CE credential contract. For credential version 1, the credential carries
+  the logical door `bleId`, a 16-byte challenge, a single-use nonce, and an
+  HMAC-SHA256 tag. Its challenge must be the current challenge or one of the
+  two previous challenges retained by the door.
 
 Response:
 
@@ -181,12 +188,15 @@ be large enough that compact JSON plus framing exceeds the default MTU.
 3. The client subscribes to the response characteristic before writing a request.
 4. The client reads the challenge characteristic.
 5. The client writes one request containing the credential and waits for exactly
-   one response with the same `request_id`.
+   one response with the same `request_id`. The device checks that the
+   credential's logical-door `bleId` matches `door_ble_id`.
 6. The access point must respond within 5 seconds; the client treats a timeout
    as `device_busy` locally.
 7. A retry reads a fresh challenge and uses a new credential and
    `request_id`. Reusing a credential nonce or request ID must be rejected as
-   replayed.
+   replayed. A physical device replacement does not invalidate a credential
+   solely because the device changed; the credential remains bound to the
+   logical door and its accepted challenge window.
 8. Credentials and challenges must never be logged or persisted in plaintext.
 9. The device rejects malformed JSON, unsupported protocol versions, unknown
    message types, missing required fields, stale challenges, reused credential
