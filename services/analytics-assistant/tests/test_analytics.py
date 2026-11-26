@@ -120,7 +120,7 @@ def test_http_api_scores_posted_events_and_answers(monkeypatch):
     assert set(one) == {"logId", "score", "label", "topFactors", "scoredAt", "modelVersion"}
     assert one["label"] in {"normal", "suspicious", "anomalous"} and 0 <= one["score"] <= 1
     a = c.post("/internal/v1/assistant/ask", headers={"X-Internal-Token": "t"},
-               json={"question": "Why were people denied this week?", "role": "security", "events": events}).json()
+               json={"question": "Why were people denied this week?", "user": {"id": "test-user", "role": "security"}, "events": events}).json()
     assert a["functionsUsed"] == ["denial_reasons"] and a["grounded"] and a["conversationId"]
     assert c.post("/internal/v1/assistant/ask", headers={"X-Internal-Token": "t"},
-                  json={"question": "x", "role": "superuser"}).status_code == 422
+                  json={"question": "x", "user": {"id": "test-user", "role": "superuser"}}).status_code == 422
