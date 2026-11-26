@@ -181,7 +181,15 @@ paths:
     post:
       tags: [Auth]
       summary: Client-credentials token for CE services
-      description: 'Used by CE services (e.g. `ce-risk`) to call the backend. Returns a 5-minute JWT with `role: service` and the client''s scopes (SW-T6).'
+      description: |
+        Used by CE services (e.g. `ce-risk`) to call the backend. Returns a 5-minute RS256 JWT (same keys and JWKS
+        as user tokens) with `aud` = `bleaccess-service`, `sub` = `client` = clientId, `role: service`, `scope`,
+        `ver` (the client's secret version) and `jti` (SW-T6, implemented in SW-T33).
+        Scopes are fixed per client: `ce-risk` = `logs:read risk:write`; `ce-assistant` and `ce-policy-engine` =
+        `logs:read`. Only a scrypt hash of each secret is stored (`service_clients`, migration 0007); secrets are
+        set with `node src/auth/set-service-secret.js <clientId>`. Replacing a secret or disabling a client stops
+        its issued tokens at once. A service token is never accepted as a user token, and the other way round.
+        Five wrong secrets lock the client for 15 minutes (429).
       security: []
       requestBody:
         required: true
@@ -208,7 +216,9 @@ paths:
                   tokenType: { type: string, enum: [Bearer] }
                   expiresIn: { type: integer, example: 300 }
                   scope: { type: string, example: logs:read risk:write }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
 
   /.well-known/jwks.json:
     servers:
@@ -875,7 +885,7 @@ paths:
   /access-logs:
     get:
       tags: [Logs]
-      summary: Search access logs (admin)
+      summary: Search access logs (admin, or CE service with logs:read)
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -1171,7 +1181,8 @@ components:
         Access token from `/auth/login`. RS256, lifetime 15 min, public keys at `/.well-known/jwks.json`.
         Claims: `iss`=bleaccess-backend, `aud`=bleaccess-api, `sub` (userId), `role`, `sid`, `ver`, `client`,
         `jti`, `iat`, `nbf`, `exp`. Defined in SW-T6 (capstone/sw-t6-tokens/token-spec.md).
-        Service tokens (`role: service`, with `scope`) use the same scheme on routes that allow them.
+        Service tokens from `/auth/service-token` (`aud`=bleaccess-service, `role: service`, with `scope`) use the
+        same scheme on routes that allow them: `GET /access-logs` and `GET /access-logs/{logId}` with `logs:read`.
     deviceTag:
       type: apiKey
       in: header
