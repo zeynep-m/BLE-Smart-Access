@@ -7,6 +7,7 @@ import { createPgServiceClientStore } from "./auth/service-clients.js";
 import { createAdminRoutes } from "./admin-routes.js";
 import { createDeviceRoutes } from "./device/device-routes.js";
 import { createRiskRoutes } from "./risk/risk.js";
+import { createLogStream } from "./access-logs/stream.js";
 import { createPgUserStore } from "./users/pg-store.js";
 import { createUserRoutes } from "./users/routes.js";
 import { createUserService } from "./users/service.js";
@@ -37,6 +38,8 @@ const handleAdminRoute = createAdminRoutes({ authService, serviceTokens, pool })
 const handleDeviceRoute = createDeviceRoutes({ pool });
 // SW-T33: risk scores from the CE risk service (POST) and for the dashboard (GET).
 const handleRiskRoute = createRiskRoutes({ pool, authService, serviceTokens });
+// SW-T32: live log stream for the dashboard (SSE, PostgreSQL LISTEN from migration 0009).
+const { handleStreamRoute } = createLogStream({ pool, authService });
 const handleUserRoute = createUserRoutes({
   authService,
   userService: createUserService({ store: createPgUserStore(pool) }),
@@ -109,6 +112,8 @@ async function handleRequest(request, response) {
   if (await handleUserRoute(request, response)) return;
   if (await handleDeviceRoute(request, response)) return;
   if (await handleRiskRoute(request, response)) return;
+  // Before the admin routes: /access-logs/stream would otherwise be read as /access-logs/{logId}.
+  if (await handleStreamRoute(request, response)) return;
   if (await handleAdminRoute(request, response)) return;
   if (!url.pathname.startsWith(apiPrefix)) {
     errorResponse(response, 404, "NOT_FOUND", "Route not found", id);

@@ -8,7 +8,7 @@ import { encodeCursor, readQuery } from "../lib/query.js";
 
 const LOG_ID = /^door-([0-9]{1,10})-([0-9]{1,19})$/;
 
-const SELECT = `
+export const LOG_SELECT = `
   SELECT e.event_id, e.door_id, e.device_sequence, e.user_id, e.credential_ref, e.decision, e.reason_code,
          e.occurred_at_device, e.received_at_server, e.rssi_dbm, e.offline_review_required, e.reviewed_at,
          e.reviewed_by_user_id, r.score AS risk_score,
@@ -82,7 +82,7 @@ export function createAccessLogHandlers({ pool }) {
       if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
       if (q.minRiskScore !== null) where.push(`r.score >= ${p.add(q.minRiskScore)}`);
       const { rows } = await pool.query(
-        `${SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        `${LOG_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY e.occurred_at_device DESC, e.event_id DESC LIMIT ${p.add(q.limit + 1)}`,
         p.values,
       );
@@ -103,7 +103,7 @@ export function createAccessLogHandlers({ pool }) {
       const match = LOG_ID.exec(id);
       if (!match) throw notFound("Log entry not found");
       const { rows } = await pool.query(
-        `${SELECT} WHERE (to_jsonb(d) -> 'ble_id')::bigint = $1 AND e.device_sequence = $2
+        `${LOG_SELECT} WHERE (to_jsonb(d) -> 'ble_id')::bigint = $1 AND e.device_sequence = $2
          ORDER BY e.received_at_server DESC LIMIT 1`,
         [match[1], match[2]],
       );
