@@ -43,7 +43,7 @@ class AskUser(BaseModel):
 
 
 class AskRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=500)
+    question: str = Field(min_length=1, max_length=1000)              # contract: maxLength 1000
     conversationId: str | None = Field(default=None, max_length=100)
     user: AskUser
     events: list[dict] = Field(default_factory=list)
@@ -107,7 +107,7 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
         if source is not None:
             return source
         if backend_url:
-            return RestSource(backend_url, backend_token, client_id=os.environ.get("CE_CLIENT_ID", "ce-risk"),
+            return RestSource(backend_url, backend_token, client_id=os.environ.get("CE_CLIENT_ID", "ce-assistant"),
                               client_secret=os.environ.get("CE_CLIENT_SECRET", ""))
         raise HTTPException(status_code=400, detail="no events given and CE_BACKEND_URL is not configured")
 
@@ -143,7 +143,7 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
             # Gemini down / timed out: say so instead of pretending the
             # question was refused (CE-T15). Never leak the error text.
             raise HTTPException(status_code=503, detail="assistant model is temporarily unavailable") from e
-        return {"answer": ans.text, "conversationId": req.conversationId or uuid.uuid4().hex,
+        return {"answer": ans.text, "conversationId": req.conversationId or str(uuid.uuid4()),
                 "functionsUsed": [ans.function] if ans.function else [], "data": to_rows(ans.function, ans.result),
                 "grounded": ans.grounded}
 

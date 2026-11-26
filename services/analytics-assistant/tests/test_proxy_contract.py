@@ -48,3 +48,36 @@ def test_to_rows_shapes():
     assert to_rows("count_events", {"hours": 24, "door_id": None, "granted": 5, "denied": 1}) == \
         [{"hours": 24, "door_id": None, "granted": 5, "denied": 1}]
     assert to_rows(None, None) == []
+
+
+def test_new_conversation_id_is_a_standard_uuid():
+    import uuid
+    r = client().post("/internal/v1/assistant/ask", headers=HEADERS,
+                      json={"question": "How many denied attempts?", "user": {"id": "u-1", "role": "admin"}}).json()
+    assert str(uuid.UUID(r["conversationId"])) == r["conversationId"]       # with dashes
+
+
+def test_question_limit_matches_contract():
+    ok = client().post("/internal/v1/assistant/ask", headers=HEADERS,
+                       json={"question": "x" * 1000, "user": {"id": "u-1", "role": "admin"}})
+    too_long = client().post("/internal/v1/assistant/ask", headers=HEADERS,
+                             json={"question": "x" * 1001, "user": {"id": "u-1", "role": "admin"}})
+    assert ok.status_code == 200 and too_long.status_code == 422
+
+
+def test_assistant_reads_logs_as_ce_assistant(monkeypatch):
+    import ce_analytics.api as api
+    seen = {}
+
+    class FakeRest:
+        def __init__(self, url, token, client_id, client_secret):
+            seen["client_id"] = client_id
+            raise RuntimeError("stop")
+
+    monkeypatch.setenv("CE_BACKEND_URL", "http://backend")
+    monkeypatch.delenv("CE_CLIENT_ID", raising=False)
+    monkeypatch.setattr(api, "RestSource", FakeRest)
+    c = TestClient(api.create_app(internal_token="t", router=KeywordRouter()), raise_server_exceptions=False)
+    c.post("/internal/v1/assistant/ask", headers=HEADERS,
+           json={"question": "How many denied attempts?", "user": {"id": "u-1", "role": "admin"}})
+    assert seen["client_id"] == "ce-assistant"
