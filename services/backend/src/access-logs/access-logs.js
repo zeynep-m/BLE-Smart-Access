@@ -1,6 +1,7 @@
 // Access logs (SW-T4 /access-logs), read-only for now.
 // Source table: access_events (door events uploaded by the device, SW-T3).
-// Not stored yet, so not returned: issuance decisions (`dec-<n>`), review status and risk score.
+// Not stored yet, so not returned: issuance decisions (`dec-<n>`).
+// riskScore is the latest score of the event from risk_scores (SW-T33).
 import { notFound } from "../auth/errors.js";
 import { iso, params } from "../lib/db.js";
 import { encodeCursor, readQuery } from "../lib/query.js";
@@ -9,11 +10,24 @@ const LOG_ID = /^door-([0-9]{1,10})-([0-9]{1,19})$/;
 
 const SELECT = `
   SELECT e.event_id, e.door_id, e.device_sequence, e.user_id, e.credential_ref, e.decision, e.reason_code,
-         e.occurred_at_device, e.received_at_server,
+         e.occurred_at_device, e.received_at_server, e.rssi_dbm, e.offline_review_required, e.reviewed_at,
+         e.reviewed_by_user_id, r.score AS risk_score,
          (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
   FROM access_events e
   JOIN doors d ON d.door_id = e.door_id
-  LEFT JOIN users u ON u.user_id = e.user_id`;
+  LEFT JOIN users u ON u.user_id = e.user_id
+  LEFT JOIN LATERAL (
+    SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
+  ) r ON true`;
+
+// Offline grants need a review (ADR-0003); `flagged` is not stored yet.
+const reviewStatus = (row) =>
+  !row.offline_review_required ? "not_required" : row.reviewed_at ? "approved" : "pending";
+const REVIEW_SQL = {
+  not_required: "NOT e.offline_review_required",
+  pending: "e.offline_review_required AND e.reviewed_at IS NULL",
+  approved: "e.offline_review_required AND e.reviewed_at IS NOT NULL",
+};
 
 export function toApiLog(row) {
   return {
@@ -29,11 +43,11 @@ export function toApiLog(row) {
     reasonCode: row.reason_code,
     source: "device",
     seq: Number(row.device_sequence),
-    offlineGrant: false,
-    reviewStatus: "not_required",
-    reviewedBy: null,
-    rssi: null,
-    riskScore: null,
+    offlineGrant: Boolean(row.offline_review_required) && row.decision === "granted",
+    reviewStatus: reviewStatus(row),
+    reviewedBy: row.reviewed_by_user_id ?? null,
+    rssi: row.rssi_dbm ?? null,
+    riskScore: row.risk_score == null ? null : Number(row.risk_score),
   };
 }
 
@@ -53,10 +67,8 @@ export function createAccessLogHandlers({ pool }) {
         minRiskScore: "number01",
       });
       const empty = { body: { data: [], page: { limit: q.limit, nextCursor: null } } };
-      // Only device events with no review and no risk score exist so far.
-      if (q.source === "issuance" || (q.reviewStatus && q.reviewStatus !== "not_required") || q.minRiskScore > 0) {
-        return empty;
-      }
+      // Only device events exist so far; flagged reviews are not stored yet.
+      if (q.source === "issuance" || q.reviewStatus === "flagged") return empty;
       const p = params();
       const where = [];
       if (q.cursor) {
@@ -67,6 +79,8 @@ export function createAccessLogHandlers({ pool }) {
       if (q.userId) where.push(`e.user_id = ${p.add(q.userId)}`);
       if (q.doorId) where.push(`e.door_id = ${p.add(q.doorId)}`);
       if (q.decision) where.push(`e.decision = ${p.add(q.decision.toLowerCase())}`);
+      if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
+      if (q.minRiskScore !== null) where.push(`r.score >= ${p.add(q.minRiskScore)}`);
       const { rows } = await pool.query(
         `${SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY e.occurred_at_device DESC, e.event_id DESC LIMIT ${p.add(q.limit + 1)}`,
