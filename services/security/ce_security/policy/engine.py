@@ -13,13 +13,12 @@ atomically, by the backend's partial unique index on credential_issuances.
 from __future__ import annotations
 
 import os
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from ..protocol.constants import CHALLENGE_LEN, CREDENTIAL_TTL_S, NONCE_LEN
 from ..protocol.credential import CredentialFields, challenge_digest, encode_credential
-from ..protocol.keys import KEY_ID, b64url_decode_exact, b64url_encode, canonical_uuid, check_ble_id, derive_door_key
+from ..protocol.keys import KEY_ID, credential_id_to_uuid, b64url_decode_exact, b64url_encode, canonical_uuid, check_ble_id, derive_door_key
 from ..protocol.reasons import PolicyReason
 from .models import CheckAccessRequest, CheckAccessResponse, GrantContext, IssuanceRecord, IssuedCredential
 from .schedule import ScheduleError, is_within_schedule
@@ -156,7 +155,7 @@ class PolicyEngine:
                                         expires_at=expires, blob=b64url_encode(cred)),
             matched_grant_id=grant.grant_id,
             issuance=IssuanceRecord(
-                credential_id=str(uuid.UUID(bytes=nonce)), user_id=user_id, door_id=door_id,
+                credential_id=credential_id_to_uuid(credential_id), user_id=user_id, door_id=door_id,
                 device_id=door.device_id if door else None,
                 challenge_digest=challenge_digest(challenge),
                 issued_at=at, expires_at=expires,

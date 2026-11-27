@@ -23,6 +23,17 @@ A credential authorizes **one** access attempt at **one** door. The CE Access Po
 
 `blob` in the API is this value in base64url without padding (107 characters). `deviceChallenge` is 16 bytes in base64url (22 characters). Both are decoded strictly: padding, other alphabets or a wrong length are `INVALID_REQUEST`. The credential must never be logged or stored in plaintext.
 
+## Credential ID: hex on the door, UUID in the database
+
+The 16-byte `nonce` is the credential's identity. It has two spellings of the same bytes:
+
+| Where | Form | Example |
+|---|---|---|
+| BLE log records, door, `IssuedCredential.credential_id` (API `credentialId`) | 32 lower-case hex | `0123456789abcdef0123456789abcdef` |
+| `credential_issuances.credential_id`, `access_events.credential_ref` | UUID | `01234567-89ab-cdef-0123-456789abcdef` |
+
+Conversion is only re-formatting (`uuid.UUID(hex=...)` and `.hex`), done in one place: `ce_security.protocol.keys.credential_id_to_uuid` / `credential_uuid_to_id`. The CE service already returns `issuance.credential_id` and the verified log events' `credential_ref` as UUIDs, so the backend can match a granted event to its issuance with `credential_issuances.credential_id = access_events.credential_ref` without converting anything. The UUID is not a valid RFC 4122 version/variant (it is random bytes); store it in a `uuid` column, do not validate the version.
+
 ## Keys
 
 - One **master key** in the CE security service (`CE_MASTER_KEY`, 32 bytes, secret store; never in Git or PostgreSQL).

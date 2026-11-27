@@ -29,6 +29,22 @@ def canonical_uuid(value: str | uuid.UUID) -> str:
     return str(value if isinstance(value, uuid.UUID) else uuid.UUID(str(value)))
 
 
+def credential_id_to_uuid(credential_id: str) -> str:
+    """Door/BLE form (32 lower-case hex of the nonce) -> database form (UUID).
+
+    The same 16 nonce bytes: ``credential_issuances.credential_id`` and
+    ``access_events.credential_ref`` store the UUID, BLE logs carry the hex.
+    """
+    if not isinstance(credential_id, str) or not re.fullmatch(r"[0-9a-f]{32}", credential_id):
+        raise ValueError("credentialId must be 32 lower-case hex characters")
+    return str(uuid.UUID(hex=credential_id))
+
+
+def credential_uuid_to_id(value: str | uuid.UUID) -> str:
+    """Database form (UUID) -> door/BLE form (32 lower-case hex)."""
+    return uuid.UUID(canonical_uuid(value)).hex
+
+
 def b64url_decode_exact(value: str, n_bytes: int) -> bytes:
     """Strict base64url without padding that decodes to exactly n_bytes."""
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):

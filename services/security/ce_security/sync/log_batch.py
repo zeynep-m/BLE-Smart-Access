@@ -39,7 +39,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from ..protocol.keys import MacLabel, canonical_uuid, check_ble_id, mac_hex, verify_mac_hex
+from ..protocol.keys import MacLabel, canonical_uuid, credential_id_to_uuid, check_ble_id, mac_hex, verify_mac_hex
 
 # Fixed namespace so event_id = uuid5(namespace, "<device_id>:<seq>") is the
 # same every time the same record is uploaded: retries are idempotent.
@@ -129,7 +129,7 @@ def verify_log_batch(body: str, tag: str, door_key: bytes, door_ble_id: int, dev
             "door_ble_id": door_ble_id,
             "device_sequence": r["seq"],
             "user_ble_id": user,                       # backend: users.ble_id -> users.user_id
-            "credential_ref": str(uuid.UUID(hex=cred)) if cred else None,
+            "credential_ref": credential_id_to_uuid(cred) if cred else None,   # same nonce as credential_issuances.credential_id
             "decision": r["event"].lower(),            # access_events.decision: 'granted' | 'denied'
             "reason_code": r["reason"],
             "occurred_at_device": occurred.isoformat(),
