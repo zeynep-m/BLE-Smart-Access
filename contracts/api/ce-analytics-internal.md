@@ -6,7 +6,7 @@ Python/FastAPI, `services/analytics-assistant`. Same rules as the [security serv
 
 ## Reading events
 
-The service reads `AccessLog` objects through `GET /api/v1/access-logs` (limit ≤ 200, follows `page.nextCursor`) with a bearer token from `POST /auth/service-token` (`clientId` `ce-risk` or `ce-assistant`, secret from `CE_CLIENT_SECRET`, refreshed before the 5-minute expiry). Configuration: `CE_BACKEND_URL`, `CE_CLIENT_ID`, `CE_CLIENT_SECRET` (or a fixed `CE_BACKEND_TOKEN`). The backend may instead post `events` (AccessLog objects) in the request.
+The service reads `AccessLog` objects through `GET /api/v1/access-logs` (limit ≤ 200, follows `page.nextCursor`) with a bearer token from `POST /auth/service-token` (`clientId` `ce-assistant` by default, the score job uses `ce-risk`; secret from `CE_CLIENT_SECRET`, refreshed before the 5-minute expiry). Configuration: `CE_BACKEND_URL`, `CE_CLIENT_ID`, `CE_CLIENT_SECRET` (or a fixed `CE_BACKEND_TOKEN`). The backend may instead post `events` (AccessLog objects) in the request.
 
 ## `POST /internal/v1/risk/score`
 
@@ -33,6 +33,6 @@ The assistant reads these stored scores back: when it reads logs through `GET /a
 
 ## `POST /internal/v1/assistant/ask`
 
-Request `{"question": "...", "conversationId": "..."?, "role": "admin" | "security", "events": [...]?}`. `role` is resolved by the backend from the dashboard user's JWT.
+Request `{"question": "...", "conversationId": "..."?, "user": {"id": "...", "role": "admin" | "security"}, "events": [...]?}`. `user` is resolved by the backend from the dashboard user's JWT; any other role is 422.
 
-Response `{"answer": "...", "conversationId": "...", "functionsUsed": ["denial_reasons"], "data": {...}, "grounded": true}`. Only the permission-checked, read-only functions in `ce_analytics/assistant/functions.py` can run; personal data (`user_activity`) is admin-only; every number in the answer is checked against the function result (`grounded`). The router is an offline keyword stand-in; the LLM router (Google AI Studio) plugs in behind the same interface and is **not implemented yet**. The service keeps no conversation memory: `conversationId` is only echoed or generated.
+Response `{"answer": "...", "conversationId": "...", "functionsUsed": ["denial_reasons"], "data": [{...}, ...], "grounded": true}`. `data` is always a list of flat rows (the dashboard renders it as a table, e.g. `busiest_doors` gives `[{"door_id": ..., "attempts": ...}]`); single-summary functions give one row, refusals give `[]`. Totals and other summary values are in `answer`. Only the permission-checked, read-only functions in `ce_analytics/assistant/functions.py` can run; personal data (`user_activity`) is admin-only; every number in the answer is checked against the function result (`grounded`). The router is an offline keyword stand-in; the LLM router (Google AI Studio) plugs in behind the same interface and is **not implemented yet**. The service keeps no conversation memory: `conversationId` is only echoed or generated (a standard UUID with dashes).

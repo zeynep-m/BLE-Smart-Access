@@ -50,9 +50,9 @@ def test_assistant_lists_the_stored_scores_from_a_single_fetch():
     src = RestSource("http://backend", client_id="ce-assistant", client_secret="s", fetch=backend.fetch)
     c = TestClient(create_app(internal_token="t", source=src))
     a = c.post("/internal/v1/assistant/ask", headers={"X-Internal-Token": "t"},
-               json={"question": "Show me suspicious events", "role": "admin"}).json()
+               json={"question": "Show me suspicious events", "user": {"id": "test-user", "role": "admin"}}).json()
     assert a["functionsUsed"] == ["top_risky_events"]
-    events = a["data"]["events"]
+    events = a["data"]
     assert [e["event_id"] for e in events] == ["door-1-2", "door-1-5", "door-1-3", "door-1-1"]
     assert events[0]["risk"] == 0.93
     assert backend.gets == 1                          # risk and records came from one fetch
