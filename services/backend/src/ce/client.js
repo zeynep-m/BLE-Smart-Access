@@ -39,18 +39,31 @@ export function createCeClient({
   }
 
   return {
-    // -> { ok, ack_up_to, events: [access_events rows] }; CeError 401 (BAD_TAG) or 400 (BAD_BODY / BAD_RECORD).
-    verifyLogBatch: ({ doorId, deviceId, body, tag, receivedAt }) =>
+    // Contract: contracts/api/ce-security-internal.md (CE-T7, credential v1, doors keyed by bleId).
+    // -> { ok, ack_up_to, ack_tag, events: [rows with door_ble_id and user_ble_id] };
+    //    CeError 401 (BAD_TAG) or 400 (BAD_BODY / BAD_RECORD).
+    verifyLogBatch: ({ doorBleId, deviceId, body, tag, receivedAt }) =>
       post("/internal/v1/log-batches/verify", {
-        door_id: doorId,
+        door_ble_id: doorBleId,
         device_id: deviceId,
         body,
         tag,
         received_at: receivedAt,
       }),
 
-    // -> { door_id, version, body, tag }; body goes to the door byte for byte.
-    signRevocationList: ({ doorId, version, userIds, nonce }) =>
-      post("/internal/v1/revocation-lists/sign", { door_id: doorId, version, user_ids: userIds, nonce }),
+    // -> { door_ble_id, version, body, tag }; body goes to the door byte for byte.
+    // CE checks the door's request tag (ce-revreq/v1) first: CeError 401 BAD_REQUEST_TAG, nothing signed.
+    signRevocationList: ({ doorBleId, version, userBleIds, nonce, config, requestTag }) =>
+      post("/internal/v1/revocation-lists/sign", {
+        door_ble_id: doorBleId,
+        version,
+        user_ble_ids: userBleIds,
+        nonce,
+        ...(config ? { config } : {}),
+        request_tag: requestTag,
+      }),
+
+    // -> { door_ble_id, key_id, door_key }; shown once to the installer (POST /doors), never stored.
+    doorKey: ({ doorBleId }) => post("/internal/v1/doors/key", { door_ble_id: doorBleId }),
   };
 }
