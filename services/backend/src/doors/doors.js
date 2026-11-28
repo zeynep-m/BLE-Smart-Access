@@ -1,6 +1,7 @@
 // Doors (SW-T10, SW-T4 /doors). A door has at most one active device (door_devices, migration 0003).
 import { randomUUID } from "node:crypto";
 import { conflict, notFound, validationFailed } from "../auth/errors.js";
+import { ceUnavailable, createCeClient } from "../ce/client.js";
 import { inTransaction, iso, params, writeAudit } from "../lib/db.js";
 import { encodeCursor, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
 
@@ -129,7 +130,10 @@ const revokeDoorCredentials = (client, doorId) =>
     [doorId],
   );
 
-export function createDoorHandlers({ pool }) {
+const DOOR_KEY = /^[0-9a-f]{64}$/;
+
+// ce defaults to the real CE security service (CE_SECURITY_URL, CE_INTERNAL_TOKEN); tests pass a stand-in.
+export function createDoorHandlers({ pool, ce = createCeClient() }) {
   return {
     async list({ query }) {
       const q = readQuery(query, { online: "boolean" });
@@ -159,6 +163,8 @@ export function createDoorHandlers({ pool }) {
     async create({ body, actor }) {
       const input = validateDoorCreate(body);
       const doorId = randomUUID();
+      const deviceId = randomUUID();
+      let doorKey;
       try {
         const row = await inTransaction(pool, async (client) => {
           await client.query(
@@ -169,14 +175,24 @@ export function createDoorHandlers({ pool }) {
           await client.query(
             `INSERT INTO door_devices (device_id, door_id, device_ref, registered_by_user_id, device_status)
              VALUES ($1, $2, $3, $4, 'active')`,
-            [randomUUID(), doorId, input.deviceId, actor.id],
+            [deviceId, doorId, input.deviceId, actor.id],
           );
           await audit(client, actor, "door.create", doorId, { name: input.name, deviceId: input.deviceId });
-          return findDoor(client, doorId);
+          const created = await findDoor(client, doorId);
+          // The door key comes from the CE security service (HMAC of its master key and the door's bleId,
+          // CE-T7 credential v1). It is returned once to the installer and never stored; if CE cannot give it,
+          // the door is not created, so a door never exists without a key.
+          const key = await ce.doorKey({ doorBleId: Number(created.ble_id) }).catch(() => null);
+          if (typeof key?.door_key !== "string" || !DOOR_KEY.test(key.door_key)) throw ceUnavailable();
+          await client.query("UPDATE door_devices SET key_id = $2 WHERE device_id = $1", [deviceId, key.key_id ?? null]);
+          doorKey = key.door_key;
+          return created;
         });
-        // No doorKey here: per credential contract v2 the master key lives only in the CE security service,
-        // which provisions the door key (ce-door-key/v2/<door uuid>) at installation.
-        return { status: 201, body: toApiDoor(row), headers: { location: `/api/v1/doors/${doorId}` } };
+        return {
+          status: 201,
+          body: { ...toApiDoor(row), doorKey },
+          headers: { location: `/api/v1/doors/${doorId}` },
+        };
       } catch (error) {
         if (error.code === "23505") throw conflict("This device is already registered");
         throw error;
