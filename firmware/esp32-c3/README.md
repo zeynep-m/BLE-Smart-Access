@@ -8,9 +8,9 @@ BLE device and lock-control firmware. Document the board toolchain, flash, hardw
 - Framework: ESP-IDF v5.5.3 (all EEE developers must use the same version)
 - Language: C/C++
 - Cryptography: mbedTLS (bundled with ESP-IDF) and the ESP32-C3 HMAC peripheral
-- BLE host stack: NimBLE (proposed, to be confirmed after the first BLE test)
+- BLE host stack: NimBLE (confirmed: BLE advertising and scanning verified on the ESP32-C3)
 
-Verified on macOS: ESP-IDF v5.5.3 installed, the `hello_world` example built, flashed, and ran on the ESP32-C3 board. Windows setup has not been verified yet.
+Verified on macOS and Windows: ESP-IDF v5.5.3 installed, the `hello_world` example built, flashed, and ran on the ESP32-C3 board.
 
 ## Development commands
 
