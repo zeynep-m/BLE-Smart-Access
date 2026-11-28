@@ -3,7 +3,7 @@
 // CE client tests run always; route tests need PostgreSQL with migrations 0001, 0003-0006:
 //   $env:TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/ble_access"; npm test
 import assert from "node:assert/strict";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import { CeError, createCeClient } from "../ce/client.js";
@@ -13,41 +13,50 @@ const url = process.env.TEST_DATABASE_URL;
 const DOOR_KEY = Buffer.alloc(32, 0x5a);
 const mac = (label, body) => createHmac("sha256", DOOR_KEY).update(`${label}\n${body}`).digest("hex");
 
-// Stand-in for the CE service (one door key for every door).
+// Stand-in for the CE service (one door key for every door), CE-T7 credential v1: doors and users by bleId.
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const ackTag = (bleId, ackUpTo, body) => mac("ce-logack/v1", `${bleId}\n${ackUpTo}\n${sha256(body)}`);
+const hexToUuid = (h) => `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 function fakeCe() {
   const calls = [];
   return {
     calls,
-    async verifyLogBatch({ doorId, deviceId, body, tag, receivedAt }) {
+    async verifyLogBatch({ doorBleId, deviceId, body, tag, receivedAt }) {
       calls.push("verify");
-      if (mac("ce-logbatch/v2", body) !== tag) throw new CeError(401, { ok: false, error: "BAD_TAG" });
+      if (mac("ce-logbatch/v1", body) !== tag) throw new CeError(401, { ok: false, error: "BAD_TAG" });
       const batch = JSON.parse(body);
-      if (batch.door_id !== doorId) throw new CeError(400, { ok: false, error: "BAD_BODY" });
+      if (batch.doorId !== doorBleId) throw new CeError(400, { ok: false, error: "BAD_BODY" });
       const received = new Date(receivedAt);
       const events = batch.records.map((r) => {
-        const sameBoot = r.boot_id === batch.boot_id;
+        const sameBoot = r.bootId === batch.bootId;
         return {
           event_id: randomUUIDFor(deviceId, r.seq),
-          door_id: doorId,
           device_id: deviceId,
+          door_ble_id: doorBleId,
           device_sequence: r.seq,
-          user_id: r.user_id,
-          credential_ref: r.credential_id,
-          decision: r.event,
+          user_ble_id: r.userId,
+          credential_ref: r.credentialId ? hexToUuid(r.credentialId) : null,
+          decision: r.event.toLowerCase(),
           reason_code: r.reason,
-          occurred_at_device: (sameBoot ? new Date(received - (batch.uptime_ms - r.uptime_ms)) : received).toISOString(),
+          occurred_at_device: (sameBoot ? new Date(received - (batch.uptimeMs - r.uptimeMs)) : received).toISOString(),
           time_source: sameBoot ? "device_uptime" : "server_receipt",
           rssi_dbm: r.rssi,
-          offline_review_required: Boolean(r.offline),
-          device_boot_id: r.boot_id,
+          offline_review_required: Boolean(r.offline) && r.event === "GRANTED",
+          device_boot_id: r.bootId,
         };
       });
-      return { ok: true, ack_up_to: Math.max(0, ...batch.records.map((r) => r.seq)), events };
+      const ackUpTo = Math.max(0, ...batch.records.map((r) => r.seq));
+      return { ok: true, ack_up_to: ackUpTo, ack_tag: ackTag(doorBleId, ackUpTo, body), events };
     },
-    async signRevocationList({ doorId, version, userIds, nonce }) {
+    async signRevocationList({ doorBleId, version, userBleIds, nonce, config, requestTag }) {
       calls.push("sign");
-      const body = JSON.stringify({ type: "revocation-list", door_id: doorId, version, nonce, user_ids: userIds });
-      return { door_id: doorId, version, body, tag: mac("ce-revlist/v2", body) };
+      if (requestTag !== mac("ce-revreq/v1", `${doorBleId}\n${nonce}`)) {
+        throw new CeError(401, { ok: false, error: "BAD_REQUEST_TAG" });
+      }
+      const message = { type: "revocation-list", doorId: doorBleId, version, userIds: userBleIds, nonce };
+      if (config) message.config = config;
+      const body = JSON.stringify(message);
+      return { door_ble_id: doorBleId, version, body, tag: mac("ce-revlist/v1", body) };
     },
   };
 }
@@ -72,7 +81,7 @@ describe("CE client", () => {
       seen = { path: request.url, token: request.headers["x-internal-token"], body: JSON.parse(raw) };
       const status = seen.body.tag === "bad" ? 401 : 200;
       response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(status === 200 ? { ok: true, ack_up_to: 3, events: [] } : { ok: false, error: "BAD_TAG" }));
+      response.end(JSON.stringify(status === 200 ? { ok: true, ack_up_to: 3, ack_tag: "a".repeat(64), events: [] } : { ok: false, error: "BAD_TAG" }));
     });
     await new Promise((resolve) => server.listen(0, resolve));
     baseUrl = `http://localhost:${server.address().port}`;
@@ -82,14 +91,21 @@ describe("CE client", () => {
 
   test("sends the internal token and the contract field names", async () => {
     const ce = createCeClient({ baseUrl, token: "secret" });
-    const result = await ce.verifyLogBatch({ doorId: "d", deviceId: "v", body: "{}", tag: "t", receivedAt: "now" });
+    const result = await ce.verifyLogBatch({ doorBleId: 7, deviceId: "v", body: "{}", tag: "t", receivedAt: "now" });
     assert.equal(result.ack_up_to, 3);
     assert.equal(seen.path, "/internal/v1/log-batches/verify");
     assert.equal(seen.token, "secret");
-    assert.deepEqual(seen.body, { door_id: "d", device_id: "v", body: "{}", tag: "t", received_at: "now" });
-    await ce.signRevocationList({ doorId: "d", version: 2, userIds: [], nonce: "n" });
+    assert.deepEqual(seen.body, { door_ble_id: 7, device_id: "v", body: "{}", tag: "t", received_at: "now" });
+    await ce.signRevocationList({ doorBleId: 7, version: 2, userBleIds: [3], nonce: "n", requestTag: "r" });
     assert.equal(seen.path, "/internal/v1/revocation-lists/sign");
-    assert.deepEqual(seen.body, { door_id: "d", version: 2, user_ids: [], nonce: "n" });
+    assert.deepEqual(seen.body, { door_ble_id: 7, version: 2, user_ble_ids: [3], nonce: "n", request_tag: "r" });
+    await ce.signRevocationList({
+      doorBleId: 7, version: 2, userBleIds: [], nonce: "n", requestTag: "r", config: { offlineMode: "disabled" },
+    });
+    assert.deepEqual(seen.body.config, { offlineMode: "disabled" });
+    await ce.doorKey({ doorBleId: 7 });
+    assert.equal(seen.path, "/internal/v1/doors/key");
+    assert.deepEqual(seen.body, { door_ble_id: 7 });
   });
 
   test("CE errors keep their status; missing config or a dead service gives 503", async () => {
@@ -105,6 +121,7 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
   let server;
   let baseUrl;
   let bleId;
+  const userBle = {};
   const ce = fakeCe();
   const tag = randomUUID().slice(0, 8);
   const adminId = randomUUID();
@@ -113,34 +130,43 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
   const doorId = randomUUID();
   const deviceId = randomUUID();
   const credentialId = randomUUID();
+  const credentialHex = credentialId.replaceAll("-", ""); // what the door logs (credential v1 nonce)
 
   const batch = (records, { bootId = 1, uptime = 100_000 } = {}) =>
-    JSON.stringify({ type: "log-batch", door_id: doorId, boot_id: bootId, uptime_ms: uptime, records });
+    JSON.stringify({ type: "log-batch", doorId: bleId, bootId, uptimeMs: uptime, records });
   const record = (seq, extra = {}) => ({
-    seq, boot_id: 1, uptime_ms: 90_000 + seq, event: "granted", reason: "OK", user_id: userA,
-    credential_id: null, rssi: -58, offline: false, ...extra,
+    seq, bootId: 1, uptimeMs: 90_000 + seq, event: "GRANTED", reason: "OK", userId: userBle.a,
+    credentialId: null, rssi: -58, offline: false, ...extra,
   });
-  const upload = (body, { tagHeader = mac("ce-logbatch/v2", body), door = doorId } = {}) =>
+  const upload = (body, { tagHeader = mac("ce-logbatch/v1", body), door = bleId } = {}) =>
     fetch(`${baseUrl}/api/v1/doors/${door}/logs`, {
       method: "POST",
       headers: { "content-type": "application/json", ...(tagHeader ? { "x-ce-tag": tagHeader } : {}) },
       body,
     });
   const nonce = () => randomBytes(16).toString("hex");
+  // The door signs its fetch: X-CE-Tag = HMAC(door_key, "ce-revreq/v1\n<bleId>\n<nonce>").
+  const fetchList = (n = nonce(), { door = bleId, tagHeader = mac("ce-revreq/v1", `${bleId}\n${n}`) } = {}) =>
+    fetch(`${baseUrl}/api/v1/doors/${door}/revocations?nonce=${n}`, { headers: tagHeader ? { "x-ce-tag": tagHeader } : {} });
 
   before(async () => {
     const { default: pg } = await import("pg");
     pool = new pg.Pool({ connectionString: url });
-    await pool.query(
+    const users = await pool.query(
       `INSERT INTO users (user_id, email, email_normalized, system_role) VALUES
-       ($1, $4, $4, 'admin'), ($2, $5, $5, 'member'), ($3, $6, $6, 'member')`,
+       ($1, $4, $4, 'admin'), ($2, $5, $5, 'member'), ($3, $6, $6, 'member') RETURNING user_id, ble_id`,
       [adminId, userA, userB, `sync-admin-${tag}@example.com`, `sync-a-${tag}@example.com`, `sync-b-${tag}@example.com`],
     );
+    for (const row of users.rows) {
+      if (row.user_id === userA) userBle.a = Number(row.ble_id);
+      if (row.user_id === userB) userBle.b = Number(row.ble_id);
+    }
     const { rows } = await pool.query(
-      "INSERT INTO doors (door_id, display_name) VALUES ($1, $2) RETURNING (to_jsonb(doors) ->> 'ble_id') AS ble_id",
+      `INSERT INTO doors (door_id, display_name, offline_mode, rssi_threshold) VALUES ($1, $2, 'disabled', -75)
+       RETURNING ble_id`,
       [doorId, `Sync door ${tag}`],
     );
-    bleId = rows[0].ble_id;
+    bleId = Number(rows[0].ble_id);
     await pool.query(
       `INSERT INTO door_devices (device_id, door_id, device_ref, device_status, policy_version)
        VALUES ($1, $2, $3, 'active', 4)`,
@@ -154,7 +180,7 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
     await pool.query(
       `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
          expires_at, policy_version, key_id)
-       VALUES ($1, $2, $3, $4, '\\x00', now(), now() + interval '60 seconds', 4, 'ce-door-key/v2')`,
+       VALUES ($1, $2, $3, $4, '\\x00', now(), now() + interval '60 seconds', 4, 'ce-door-key/v1')`,
       [credentialId, userA, doorId, deviceId],
     );
     const handle = createDeviceRoutes({ pool, ce });
@@ -177,41 +203,53 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
     await pool.end();
   });
 
-  describe("POST /doors/{id}/logs", () => {
-    test("stores a signed batch, acks it and marks the used credential consumed", async () => {
-      const res = await upload(batch([
-        record(1, { credential_id: credentialId }),
-        record(2, { event: "denied", reason: "TOO_FAR", rssi: -88 }),
+  describe("POST /doors/{bleDoorId}/logs", () => {
+    test("stores a signed batch, maps user bleIds, marks the used credential consumed and signs the ack", async () => {
+      const body = batch([
+        record(1, { credentialId: credentialHex }),
+        record(2, { event: "DENIED", reason: "TOO_FAR", rssi: -88, userId: userBle.b }),
         record(3, { offline: true }),
-      ]));
+        record(4, { event: "DENIED", reason: "BAD_SIGNATURE", userId: null }),
+      ]);
+      const res = await upload(body);
       assert.equal(res.status, 200);
-      assert.deepEqual(await res.json(), { ack_up_to: 3, accepted: 3, duplicates: 0 });
+      assert.deepEqual(await res.json(), { accepted: 4, duplicates: 0, ackUpTo: 4 });
+      // The door deletes its records only if this tag verifies for the batch it sent (OQ-13).
+      assert.equal(res.headers.get("x-ce-tag"), ackTag(bleId, 4, body));
 
       const { rows } = await pool.query(
-        `SELECT device_sequence::int AS seq, decision, reason_code, rssi_dbm, offline_review_required, time_source
+        `SELECT device_sequence::int AS seq, user_id, decision, reason_code, rssi_dbm, offline_review_required, time_source
          FROM access_events WHERE door_id = $1 ORDER BY device_sequence`,
         [doorId],
       );
-      assert.deepEqual(rows.map((r) => [r.seq, r.decision, r.reason_code, r.rssi_dbm, r.offline_review_required]), [
-        [1, "granted", "OK", -58, false], [2, "denied", "TOO_FAR", -88, false], [3, "granted", "OK", -58, true],
+      assert.deepEqual(rows.map((r) => [r.seq, r.user_id, r.decision, r.reason_code, r.rssi_dbm, r.offline_review_required]), [
+        [1, userA, "granted", "OK", -58, false], [2, userB, "denied", "TOO_FAR", -88, false],
+        [3, userA, "granted", "OK", -58, true], [4, null, "denied", "BAD_SIGNATURE", -58, false],
       ]);
       assert.ok(rows.every((r) => r.time_source === "device_uptime"));
       const credential = await pool.query("SELECT credential_status FROM credential_issuances WHERE credential_id = $1", [credentialId]);
       assert.equal(credential.rows[0].credential_status, "consumed");
       const device = await pool.query("SELECT last_sync_at, last_event_sequence::int AS seq FROM door_devices WHERE device_id = $1", [deviceId]);
-      assert.equal(device.rows[0].seq, 3);
+      assert.equal(device.rows[0].seq, 4);
       assert.ok(device.rows[0].last_sync_at);
     });
 
     test("a resent batch (lost ack) is counted as duplicates, never stored twice", async () => {
-      const res = await upload(batch([record(2), record(3), record(4, { boot_id: 0 })]));
-      assert.deepEqual(await res.json(), { ack_up_to: 4, accepted: 1, duplicates: 2 });
+      const res = await upload(batch([record(2), record(3), record(5, { bootId: 0 })]));
+      assert.deepEqual(await res.json(), { accepted: 1, duplicates: 2, ackUpTo: 5 });
       const { rows } = await pool.query(
-        "SELECT count(*)::int AS n, max(time_source) FILTER (WHERE device_sequence = 4) AS ts FROM access_events WHERE door_id = $1",
+        "SELECT count(*)::int AS n, max(time_source) FILTER (WHERE device_sequence = 5) AS ts FROM access_events WHERE door_id = $1",
         [doorId],
       );
-      assert.equal(rows[0].n, 4);
+      assert.equal(rows[0].n, 5);
       assert.equal(rows[0].ts, "server_receipt", "record from an earlier boot cannot be placed in time");
+    });
+
+    test("an unknown user bleId is stored without a user", async () => {
+      const res = await upload(batch([record(6, { userId: 4_000_000_000 })]));
+      assert.equal(res.status, 200);
+      const { rows } = await pool.query("SELECT user_id FROM access_events WHERE door_id = $1 AND device_sequence = 6", [doorId]);
+      assert.equal(rows[0].user_id, null);
     });
 
     test("bad or missing tag gives 401 and stores nothing", async () => {
@@ -222,47 +260,77 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
       assert.equal(rows.length, 0);
     });
 
-    test("the numeric ble id works as the door id; unknown doors give 404", async () => {
-      const res = await upload(batch([record(5)]), { door: bleId });
+    test("a CE reply without a valid ack tag stores nothing (503)", async () => {
+      const broken = { ...ce, verifyLogBatch: async (args) => ({ ...(await ce.verifyLogBatch(args)), ack_tag: undefined }) };
+      const handle = createDeviceRoutes({ pool, ce: broken });
+      const other = createServer(async (request, response) => {
+        if (!(await handle(request, response))) response.writeHead(404).end();
+      });
+      await new Promise((resolve) => other.listen(0, resolve));
+      const body = batch([record(11)]);
+      const res = await fetch(`http://localhost:${other.address().port}/api/v1/doors/${bleId}/logs`, {
+        method: "POST", headers: { "x-ce-tag": mac("ce-logbatch/v1", body) }, body,
+      });
+      other.close();
+      assert.equal(res.status, 503);
+      const { rows } = await pool.query("SELECT 1 FROM access_events WHERE door_id = $1 AND device_sequence = 11", [doorId]);
+      assert.equal(rows.length, 0);
+    });
+
+    test("the door UUID works as well; unknown doors give 404", async () => {
+      const res = await upload(batch([record(7)]), { door: doorId });
       assert.equal(res.status, 200);
-      assert.equal((await upload(batch([record(6)]), { door: randomUUID() })).status, 404);
-      assert.equal((await upload(batch([record(6)]), { door: "abc" })).status, 404);
+      assert.equal((await upload(batch([record(8)]), { door: randomUUID() })).status, 404);
+      assert.equal((await upload(batch([record(8)]), { door: "abc" })).status, 404);
     });
   });
 
-  describe("GET /doors/{id}/revocations", () => {
+  describe("GET /doors/{bleDoorId}/revocations", () => {
     test("needs a 32 hex nonce", async () => {
       for (const bad of ["", "?nonce=xyz", `?nonce=${"A".repeat(32)}`]) {
-        assert.equal((await fetch(`${baseUrl}/api/v1/doors/${doorId}/revocations${bad}`)).status, 400, bad);
+        assert.equal((await fetch(`${baseUrl}/api/v1/doors/${bleId}/revocations${bad}`)).status, 400, bad);
       }
     });
 
-    test("returns the CE-signed body unchanged, with the door's nonce and policy version", async () => {
+    test("needs the door's request tag (ce-revreq/v1); a wrong or missing one gets 401 and nothing is signed", async () => {
+      const before = ce.calls.filter((c) => c === "sign").length;
+      assert.equal((await fetchList(nonce(), { tagHeader: null })).status, 401);
+      assert.equal((await fetchList(nonce(), { tagHeader: "0".repeat(64) })).status, 401);
       const n = nonce();
-      const res = await fetch(`${baseUrl}/api/v1/doors/${doorId}/revocations?nonce=${n}`);
-      assert.equal(res.status, 200);
-      const body = await res.text();
-      assert.equal(res.headers.get("x-ce-tag"), mac("ce-revlist/v2", body));
-      assert.deepEqual(JSON.parse(body), { type: "revocation-list", door_id: doorId, version: 4, nonce: n, user_ids: [] });
+      // A tag for another nonce cannot be replayed.
+      assert.equal((await fetchList(n, { tagHeader: mac("ce-revreq/v1", `${bleId}\n${nonce()}`) })).status, 401);
+      assert.equal(ce.calls.filter((c) => c === "sign").length, before + 2, "missing tag never reaches CE");
     });
 
-    test("lists users disabled or whose grant here was revoked in the last 24 hours", async () => {
+    test("returns the CE-signed body unchanged, with nonce, policy version and the door settings", async () => {
+      const n = nonce();
+      const res = await fetchList(n);
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      assert.equal(res.headers.get("x-ce-tag"), mac("ce-revlist/v1", body));
+      assert.deepEqual(JSON.parse(body), {
+        type: "revocation-list", doorId: bleId, version: 4, userIds: [], nonce: n,
+        config: { offlineMode: "disabled", rssiThreshold: -75 },
+      });
+    });
+
+    test("lists the bleIds of users disabled or whose grant here was revoked in the last 24 hours", async () => {
       await pool.query("UPDATE access_grants SET grant_status = 'revoked', revoked_at = now() WHERE user_id = $1", [userA]);
       await pool.query("UPDATE users SET account_status = 'disabled', updated_at = now() WHERE user_id = $1", [userB]);
-      let list = JSON.parse(await (await fetch(`${baseUrl}/api/v1/doors/${doorId}/revocations?nonce=${nonce()}`)).text());
-      assert.deepEqual(list.user_ids, [userA, userB].sort());
+      let list = JSON.parse(await (await fetchList()).text());
+      assert.deepEqual(list.userIds, [userBle.a, userBle.b].sort((x, y) => x - y));
 
       // Older changes add nothing: a credential lives 60 s and a door is offline after 10 minutes.
       await pool.query("UPDATE access_grants SET revoked_at = now() - interval '2 days' WHERE user_id = $1", [userA]);
       await pool.query("UPDATE users SET updated_at = now() - interval '2 days' WHERE user_id = $1", [userB]);
-      list = JSON.parse(await (await fetch(`${baseUrl}/api/v1/doors/${doorId}/revocations?nonce=${nonce()}`)).text());
-      assert.deepEqual(list.user_ids, []);
+      list = JSON.parse(await (await fetchList()).text());
+      assert.deepEqual(list.userIds, []);
     });
 
     test("a revoked device gets no answer (404)", async () => {
       await pool.query("UPDATE door_devices SET device_status = 'revoked' WHERE device_id = $1", [deviceId]);
-      assert.equal((await fetch(`${baseUrl}/api/v1/doors/${doorId}/revocations?nonce=${nonce()}`)).status, 404);
-      assert.equal((await upload(batch([record(7)]))).status, 404);
+      assert.equal((await fetchList()).status, 404);
+      assert.equal((await upload(batch([record(9)]))).status, 404);
     });
   });
 });
