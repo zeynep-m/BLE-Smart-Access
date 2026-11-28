@@ -1,0 +1,72 @@
+name: backend
+
+on:
+  pull_request:
+    paths:
+      - "services/backend/**"
+      - ".github/workflows/backend.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/backend/**"
+      - ".github/workflows/backend.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ble_access
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/ble_access
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      # Every migration must apply in order on an empty database (review of PR #32).
+      - name: Apply migrations
+        run: |
+          for file in $(ls migrations/*.sql | sort); do
+            echo "::group::$file"
+            psql -h localhost -U postgres -d ble_access -v ON_ERROR_STOP=1 -f "$file"
+            echo "::endgroup::"
+          done
+
+      # Unit tests, PostgreSQL tests (TEST_DATABASE_URL) and the migration compatibility test.
+      - name: Test with coverage
+        run: |
+          node --test --experimental-test-coverage \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=lcov.info
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: services/backend/lcov.info
+          if-no-files-found: ignore
