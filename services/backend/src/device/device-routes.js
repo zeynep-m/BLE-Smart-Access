@@ -1,9 +1,10 @@
-// Door (ESP32-C3) endpoints, SW-T35 + CE-T13 (contracts/offline-sync):
-//   POST /api/v1/doors/{doorId}/logs          door uploads its queued access records (signed batch)
-//   GET  /api/v1/doors/{doorId}/revocations   door pulls its signed revocation list (?nonce=<32 hex>)
-// The door has no JWT. Batches are authenticated by X-CE-Tag, which the CE security service verifies;
-// revocation lists are signed by the CE service and bound to the door's fresh nonce.
-// {doorId} is the door UUID (what the door signs); the numeric bleId is accepted too.
+// Door (ESP32-C3) endpoints, SW-T35 + CE-T13 (contracts/offline-sync, CE-T7 credential v1):
+//   POST /api/v1/doors/{bleDoorId}/logs          door uploads its queued access records (signed batch)
+//   GET  /api/v1/doors/{bleDoorId}/revocations   door pulls its signed revocation list (?nonce=<32 hex>)
+// The door has no JWT. Both requests carry X-CE-Tag made with the door key, which only the CE security
+// service can check: ce-logbatch/v1 over the batch, ce-revreq/v1 over "<bleId>\n<nonce>" for the fetch.
+// Both answers are signed for the door too: the list (ce-revlist/v1) and the log ack (ce-logack/v1).
+// {bleDoorId} is doors.ble_id (what the door knows and signs); the door UUID is accepted as well.
 import { ApiError, notFound, validationFailed } from "../auth/errors.js";
 import { sendError, sendJson } from "../auth/http.js";
 import { CeError, ceUnavailable, createCeClient } from "../ce/client.js";
@@ -16,7 +17,7 @@ const REVOCATION_WINDOW = "24 hours"; // credentials live 60 s, doors count as o
 const TAG = /^[0-9a-f]{64}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const ROUTE = /^\/api\/v1\/doors\/([^/]+)\/(logs|revocations)\/?$/;
-// The revocation request is not authenticated (OQ-8, see openapi.yaml), so it is rate limited per door.
+// Every revocation request costs a CE call, so it is rate limited per door even though it is signed.
 // A door pulls about once a minute; 30 per minute leaves room for retries.
 export const REVOCATION_LIMIT = { max: 30, windowMs: 60_000 };
 
@@ -39,6 +40,7 @@ export function createDoorRateLimiter({ max, windowMs }, now = () => Date.now())
 }
 
 const badTag = () => new ApiError(401, "UNAUTHORIZED", "Batch signature is missing or invalid");
+const badRequestTag = () => new ApiError(401, "UNAUTHORIZED", "Request signature is missing or invalid");
 
 async function readRaw(request) {
   const chunks = [];
@@ -56,18 +58,27 @@ async function findActiveDevice(db, doorRef) {
   const byUuid = isUuid(doorRef);
   if (!byUuid && !/^[0-9]{1,15}$/.test(doorRef)) throw notFound("Door not found");
   const { rows } = await db.query(
-    `SELECT d.door_id, dev.device_id, dev.policy_version
+    `SELECT d.door_id, (to_jsonb(d) ->> 'ble_id')::bigint AS ble_id, dev.device_id, dev.policy_version,
+            to_jsonb(d) ->> 'offline_mode' AS offline_mode, (to_jsonb(d) ->> 'rssi_threshold')::int AS rssi_threshold
      FROM doors d JOIN door_devices dev ON dev.door_id = d.door_id AND dev.device_status = 'active'
      WHERE ${byUuid ? "d.door_id = $1::uuid" : "(to_jsonb(d) ->> 'ble_id') = $1"}`,
     [doorRef],
   );
-  if (!rows[0]) throw notFound("Door not found");
-  return rows[0];
+  if (!rows[0]?.ble_id) throw notFound("Door not found");
+  return { ...rows[0], ble_id: Number(rows[0].ble_id) };
 }
 
-function mapCeError(error) {
+// Door config inside the signed list (contracts/offline-sync); only what the door table has.
+function doorConfig(device) {
+  const config = {};
+  if (device.offline_mode === "enabled" || device.offline_mode === "disabled") config.offlineMode = device.offline_mode;
+  if (Number.isInteger(device.rssi_threshold)) config.rssiThreshold = device.rssi_threshold;
+  return Object.keys(config).length ? config : undefined;
+}
+
+function mapCeError(error, unauthorized = badTag) {
   if (!(error instanceof CeError)) return error;
-  if (error.status === 401) return badTag();
+  if (error.status === 401) return unauthorized();
   if (error.status === 400 || error.status === 422) {
     return validationFailed([{ field: "body", issue: error.body?.error ?? "batch rejected by the security service" }]);
   }
@@ -91,17 +102,34 @@ export function createDeviceHandlers({ pool, ce, limitRevocations = createDoorRa
       if (typeof tag !== "string" || !TAG.test(tag)) throw badTag();
       const receivedAt = new Date().toISOString();
       const verified = await ce
-        .verifyLogBatch({ doorId: device.door_id, deviceId: device.device_id, body, tag, receivedAt })
+        .verifyLogBatch({ doorBleId: device.ble_id, deviceId: device.device_id, body, tag, receivedAt })
         .catch((error) => {
           throw mapCeError(error);
         });
-      const events = verified?.events ?? [];
-      for (const event of events) {
+      // Without a valid ack tag the door keeps its records (OQ-13), so a reply without one is a CE fault.
+      if (typeof verified?.ack_tag !== "string" || !TAG.test(verified.ack_tag)) throw ceUnavailable();
+      const ceEvents = verified.events ?? [];
+      for (const event of ceEvents) {
         // The CE service builds the rows; make sure they belong to this door before storing them.
-        if (event.door_id !== device.door_id || event.device_id !== device.device_id) {
+        if (event.door_ble_id !== device.ble_id || event.device_id !== device.device_id) {
           throw new Error("CE returned an event for another door");
         }
       }
+      // CE knows users by bleId only; map them to users.user_id. An unknown bleId is stored without a user.
+      const userBleIds = [...new Set(ceEvents.map((e) => e.user_ble_id).filter((id) => id != null))];
+      const userIdByBle = new Map();
+      if (userBleIds.length) {
+        const { rows } = await pool.query(
+          "SELECT ble_id, user_id FROM users WHERE ble_id = ANY($1::bigint[])",
+          [userBleIds],
+        );
+        for (const row of rows) userIdByBle.set(Number(row.ble_id), row.user_id);
+      }
+      const events = ceEvents.map((e) => ({
+        ...e,
+        door_id: device.door_id,
+        user_id: e.user_ble_id == null ? null : userIdByBle.get(Number(e.user_ble_id)) ?? null,
+      }));
 
       const accepted = await inTransaction(pool, async (client) => {
         let inserted = 0;
@@ -131,23 +159,26 @@ export function createDeviceHandlers({ pool, ce, limitRevocations = createDoorRa
         return inserted;
       });
 
-      // Snake case on purpose: this is the door's format (contracts/offline-sync).
+      // LogBatchAck, signed for the door by CE (ack_tag, label ce-logack/v1). Sent only after the rows are stored.
       return {
-        body: { ack_up_to: verified.ack_up_to ?? 0, accepted, duplicates: events.length - accepted },
+        body: { accepted, duplicates: events.length - accepted, ackUpTo: verified.ack_up_to ?? 0 },
+        headers: { "x-ce-tag": verified.ack_tag },
       };
     },
 
-    async revocations({ doorRef, query }) {
+    async revocations({ doorRef, query, request }) {
       const nonce = query.get("nonce");
       if (typeof nonce !== "string" || !NONCE.test(nonce)) {
         throw validationFailed([{ field: "nonce", issue: "must be 32 lower-case hex characters" }]);
       }
+      const requestTag = request.headers["x-ce-tag"];
       const device = await findActiveDevice(pool, doorRef);
+      if (typeof requestTag !== "string" || !TAG.test(requestTag)) throw badRequestTag();
       limitRevocations(device.door_id);
       // Users with a grant on this door who were disabled, or whose grant here was revoked, recently.
       const { rows } = await pool.query(
-        `SELECT user_id::text FROM (
-           SELECT g.user_id,
+        `SELECT ble_id FROM (
+           SELECT u.ble_id,
                   max(GREATEST(
                     CASE WHEN u.account_status <> 'active' THEN u.updated_at END,
                     CASE WHEN g.grant_status = 'revoked' THEN g.revoked_at END)) AS changed_at
@@ -155,15 +186,22 @@ export function createDeviceHandlers({ pool, ce, limitRevocations = createDoorRa
            WHERE g.door_id = $1
              AND ((u.account_status <> 'active' AND u.updated_at > now() - $2::interval)
                OR (g.grant_status = 'revoked' AND g.revoked_at > now() - $2::interval))
-           GROUP BY g.user_id
-         ) recent ORDER BY changed_at DESC LIMIT ${MAX_REVOKED_USERS}`,
+           GROUP BY 1
+         ) recent WHERE ble_id IS NOT NULL ORDER BY changed_at DESC LIMIT ${MAX_REVOKED_USERS}`,
         [device.door_id, REVOCATION_WINDOW],
       );
-      const userIds = rows.map((r) => r.user_id).sort();
+      const userBleIds = rows.map((r) => Number(r.ble_id)).sort((a, b) => a - b);
       const signed = await ce
-        .signRevocationList({ doorId: device.door_id, version: Number(device.policy_version), userIds, nonce })
+        .signRevocationList({
+          doorBleId: device.ble_id,
+          version: Number(device.policy_version),
+          userBleIds,
+          nonce,
+          config: doorConfig(device),
+          requestTag,
+        })
         .catch((error) => {
-          throw mapCeError(error);
+          throw mapCeError(error, badRequestTag);
         });
       await pool.query("UPDATE door_devices SET last_sync_at = now() WHERE device_id = $1", [device.device_id]);
       return { raw: signed.body, headers: { "x-ce-tag": signed.tag } };
@@ -195,7 +233,7 @@ export function createDeviceRoutes({ pool, ce = createCeClient(), limitRevocatio
         response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...result.headers });
         response.end(result.raw);
       } else {
-        sendJson(response, 200, result.body);
+        sendJson(response, 200, result.body, result.headers);
       }
     } catch (error) {
       sendError(response, error);
