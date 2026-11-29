@@ -40,6 +40,11 @@ SW-T20 connects to a discovered device with a 5-second timeout, discovers its
 GATT services and characteristics before use, and exposes explicit cleanup for
 the connection. It does not send credentials or open a door.
 
+SW-T21 reads and validates the device-status payload and a fresh challenge
+through their contract-defined characteristics. The BLE contract does not
+advertise `door_ble_id`; the app must obtain that logical-door mapping from
+the backend and must not infer authorization from a BLE identifier.
+
 ## Development commands
 
 From this directory:
