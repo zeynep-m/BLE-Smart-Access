@@ -10,6 +10,21 @@ API, and Keychain behavior belong to later tasks.
 - React Native 0.81
 - TypeScript
 - React Navigation native stack
+- `react-native-ble-plx` for BLE central-mode GATT access
+
+## BLE library decision (SW-T15)
+
+The mobile app uses `react-native-ble-plx` because it supports the BLE central
+operations required by the shared contract: service discovery, characteristic
+read/write, notifications, connection lifecycle, and MTU negotiation.
+
+This is a native module, so it requires an Expo development build or a
+prebuilt iOS project. It is not supported by Expo Go. The BLE service and
+characteristic UUIDs, payloads, retry rules, and security boundaries remain
+defined in [the shared BLE contract](../../contracts/ble/ble-contract.md).
+
+SW-T18 will add the iOS Bluetooth usage description and permission flow.
+SW-T19–SW-T21 will implement scanning, connection, and identifier handling.
 
 ## Development commands
 
@@ -24,3 +39,5 @@ npm run typecheck
 
 `npm run ios` requires macOS with Xcode configured. The Expo development
 server can also be used with an iOS simulator or a development device.
+BLE behavior must be validated on a physical BLE-capable device; the iOS
+simulator cannot provide a real door-device test.
