@@ -88,10 +88,13 @@ void ce_set_config(ce_door_t *d, int rssi_threshold_dbm, uint8_t offline_deny);
  * forgets the nonces seen against it. Nothing here needs to survive a reboot. */
 void ce_rotate_challenge(ce_door_t *d, const uint8_t fresh[CE_CHALLENGE_LEN]);
 
-/* The challenge to put in the BLE advertisement, or NULL before the first rotation. */
+/* The challenge the door exposes through the challenge characteristic (Read,
+ * BLE contract SW-T5), or NULL before the first rotation. It is not put in the
+ * advertisement: 16 bytes plus the 128-bit service UUID do not fit in 31 bytes. */
 const uint8_t *ce_current_challenge(const ce_door_t *d);
 
 /* Replace the local revocation set (count users' bleIds, any order).
+ * Low level: prefer ce_revlist_apply(), which verifies the signed list first.
  * The caller must already have verified the list's MAC, its door id, the nonce it
  * sent with the fetch, and rejected versions older than d->revoked_version
  * (contracts/offline-sync). Returns 0, or -1 if count > CE_MAX_REVOKED.
@@ -121,8 +124,43 @@ int ce_revreq_tag(const ce_door_t *d, const char *nonce_hex, char out_hex[65]);
 int ce_logack_verify(const ce_door_t *d, const uint8_t *body, size_t body_len, uint32_t ack_up_to,
                      const char *tag_hex);
 
+/* Result of ce_revlist_apply(); same names and order as parse_revocation_message()
+ * in services/security/ce_security/sync/revocation.py. */
+typedef enum {
+    CE_REVLIST_OK             = 0,
+    CE_REVLIST_BAD_TAG        = 1,   /* X-CE-Tag is not ce-revlist/v1 of this body under the door key */
+    CE_REVLIST_BAD_BODY       = 2,   /* not the list message, or invalid ids / config */
+    CE_REVLIST_WRONG_DOOR     = 3,   /* signed for another door */
+    CE_REVLIST_STALE_RESPONSE = 4,   /* not the answer to the fetch the door just made (nonce) */
+    CE_REVLIST_ROLLBACK       = 5,   /* older than the list the door holds */
+    CE_REVLIST_TOO_MANY       = 6    /* more than CE_MAX_REVOKED users */
+} ce_revlist_result_t;
+
+/* Verify the signed revocation list from GET /doors/<bleId>/revocations and, only if
+ * every check passes, replace the revocation set and apply its `config`
+ * (offlineMode, rssiThreshold). body/body_len: the response body exactly as received;
+ * tag_hex: its X-CE-Tag (64 lower-case hex, NUL-terminated); expected_nonce_hex: the
+ * nonce the door sent with this fetch (NULL if none is pending). The nonce is single
+ * use: forget it after this call whatever the result. Nothing changes unless the result
+ * is CE_REVLIST_OK; then the caller should also persist the list and restart its
+ * sync-age timer. No heap; the body is parsed in place (the compact JSON the CE
+ * service produces; whitespace is allowed, escaped strings are not).
+ * Same threading rule as ce_set_revoked(). */
+ce_revlist_result_t ce_revlist_apply(ce_door_t *d, const char *body, size_t body_len,
+                                     const char *tag_hex, const char *expected_nonce_hex);
+
+/* X-CE-Tag for a log upload (POST /doors/<bleId>/logs):
+ * hex(HMAC-SHA256(key, "ce-logbatch/v1\n" + body)), body exactly as sent.
+ * Writes 64 hex characters plus NUL. Returns 0, or -1 on an HMAC error. */
+int ce_logbatch_tag(const ce_door_t *d, const uint8_t *body, size_t body_len, char out_hex[65]);
+
 /* Platform hook: SHA-256 (mbedTLS on ESP-IDF, OpenSSL on a PC). Returns 0 on success. */
 int ce_sha256(const uint8_t *msg, size_t msg_len, uint8_t out[32]);
+
+/* Platform hook: HMAC over two parts (a || b) without copying them together,
+ * for labelled messages with a large body. Returns 0 on success. */
+int ce_hmac_sha256_2(const uint8_t *key, size_t key_len, const uint8_t *a, size_t a_len,
+                     const uint8_t *b, size_t b_len, uint8_t out[32]);
 
 /* Platform hook: mbedTLS on ESP-IDF, OpenSSL on a PC. Returns 0 on success. */
 int ce_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t out[32]);

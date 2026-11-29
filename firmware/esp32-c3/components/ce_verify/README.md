@@ -12,14 +12,15 @@ ce_door_init(&door, DOOR_BLE_ID /* u32 */, door_key_from_nvs, -70 /* CE-T12 */, 
 
 /* every 20 s from a timer, and once at boot */
 uint8_t fresh[CE_CHALLENGE_LEN]; esp_fill_random(fresh, sizeof fresh);
-ce_rotate_challenge(&door, fresh);          /* advertise ce_current_challenge(&door) */
-
-/* after a verified revocation-list sync (MAC + version checked by the caller) */
-ce_set_revoked(&door, version, user_ble_ids_sorted_u32, count);
-ce_set_config(&door, rssi_threshold_from_list, offline_deny_from_list);   /* optional `config` of the signed list */
+ce_rotate_challenge(&door, fresh);          /* serve ce_current_challenge(&door) on the challenge characteristic (Read) */
 
 /* every revocation-list fetch: GET /api/v1/doors/<bleId>/revocations?nonce=<hex>, header X-CE-Tag */
 char tag[65]; ce_revreq_tag(&door, nonce_hex, tag);
+/* its answer: verifies MAC, door, nonce, version; only then replaces the list and applies `config` */
+if (ce_revlist_apply(&door, body, body_len, x_ce_tag, nonce_hex) == CE_REVLIST_OK) { /* persist list, reset sync age */ }
+
+/* every log upload: X-CE-Tag of the batch body */
+ce_logbatch_tag(&door, batch, batch_len, tag);
 
 /* after POST /api/v1/doors/<bleId>/logs: delete records only for a signed ack of that batch */
 if (ce_logack_verify(&door, batch, batch_len, ack_up_to, x_ce_tag) && ack_up_to <= highest_seq_sent) { /* drop up to ack_up_to */ }
@@ -30,12 +31,16 @@ ce_reason_t r = ce_verify(&door, cred, cred_len, measured_rssi, ms_since_last_sy
 /* write the log record to flash first, then answer over BLE, then drive the relay if r == CE_OK */
 ```
 
+Not in the advertisement: the challenge is read from the challenge characteristic (BLE contract SW-T5); 16 bytes plus the 128-bit service UUID do not fit in 31 bytes.
+
+At EEE-T13 the key moves to eFuse and the HMAC peripheral, so it can no longer be copied into `ce_door_t`; the `ce_hmac_sha256` / `ce_hmac_sha256_2` hooks then get a key-block variant (platform layer only, the checks stay the same).
+
 ## Who does what (CE / EEE)
 
 | CE (this component) | EEE (the rest of the firmware) |
 |---|---|
 | `ce_verify`: credential check, revocation list, replay/rate limit, offline rule | BLE/GATT layer, MTU, advertising |
-| `ce_revreq_tag`, `ce_logack_verify` (sync MACs) | challenge timer + `esp_fill_random`, RSSI measurement |
+| `ce_revlist_apply`, `ce_revreq_tag`, `ce_logbatch_tag`, `ce_logack_verify` (all four sync MACs) | challenge timer + `esp_fill_random`, RSSI measurement |
 | test vectors and the Python reference | relay/GPIO, log storage in flash, key provisioning (encrypted NVS in development, eFuse + HMAC peripheral at EEE-T13), network client |
 
 ## Transport for sync

@@ -63,6 +63,34 @@ int main(void)
         printf("%s  %-72s\n", bad_tag ? "ok  " : "FAIL", "forged log ack refused");
         failures += !ok + !other_n + !other_body + !bad_tag;
     }
+    {   /* log upload tag (ce-logbatch/v1) must equal the Python reference */
+        char tag[65];
+        int ok = ce_logbatch_tag(&door, (const uint8_t *)VEC_LOGACK_BODY, strlen(VEC_LOGACK_BODY), tag) == 0
+                 && strcmp(tag, VEC_LOGBATCH_TAG) == 0;
+        checks++;
+        printf("%s  %-72s\n", ok ? "ok  " : "FAIL", "log batch tag matches Python");
+        failures += !ok;
+    }
+    {   /* signed revocation lists: same verdict as the Python parser, and the same door state after */
+        static ce_door_t rd;
+        ce_door_init(&rd, VEC_DOOR_BLE_ID, VEC_KEY, VEC_RSSI_THRESHOLD, VEC_OFFLINE_DENY, VEC_MAX_SYNC_AGE_MS);
+        ce_set_revoked(&rd, 1, NULL, 0);
+        for (size_t i = 0; i < VEC_REVLIST_COUNT; i++) {
+            const vec_revlist_t *c = &VEC_REVLISTS[i];
+            int got = (int)ce_revlist_apply(&rd, c->body, strlen(c->body), c->tag, c->nonce);
+            int ok = got == c->expected && rd.revoked_version == c->version && rd.revoked_count == c->count
+                     && rd.offline_deny == c->offline_deny && rd.rssi_threshold_dbm == c->rssi
+                     && (c->count == 0 || rd.revoked[0] == c->first_id);
+            checks++;
+            printf("%s  %-72s got %d\n", ok ? "ok  " : "FAIL", c->name, got);
+            failures += !ok;
+        }
+        checks++;
+        int bad = ce_revlist_apply(&rd, VEC_REVLISTS[0].body, strlen(VEC_REVLISTS[0].body), "short", VEC_REVLISTS[0].nonce)
+                  == CE_REVLIST_BAD_TAG;
+        printf("%s  %-72s\n", bad ? "ok  " : "FAIL", "malformed tag -> BAD_TAG");
+        failures += !bad;
+    }
     printf("\n%d checks, %d failures, door state %zu bytes\n", checks, failures, sizeof(door));
     return failures == 0 ? 0 : 1;
 }
