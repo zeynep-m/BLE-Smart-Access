@@ -26,6 +26,10 @@ defined in [the shared BLE contract](../../contracts/ble/ble-contract.md).
 SW-T18 will add the iOS Bluetooth usage description and permission flow.
 SW-T19–SW-T21 will implement scanning, connection, and identifier handling.
 
+SW-T20 connects to a discovered device with a 5-second timeout, discovers its
+GATT services and characteristics before use, and exposes explicit cleanup for
+the connection. It does not send credentials or open a door.
+
 ## Development commands
 
 From this directory:
