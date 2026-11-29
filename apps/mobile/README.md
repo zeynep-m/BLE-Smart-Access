@@ -23,8 +23,13 @@ prebuilt iOS project. It is not supported by Expo Go. The BLE service and
 characteristic UUIDs, payloads, retry rules, and security boundaries remain
 defined in [the shared BLE contract](../../contracts/ble/ble-contract.md).
 
-SW-T18 will add the iOS Bluetooth usage description and permission flow.
+SW-T18 adds the iOS Bluetooth usage description and permission-state helper.
 SW-T19–SW-T21 will implement scanning, connection, and identifier handling.
+
+The BLE config plugin adds the iOS Bluetooth usage description during
+prebuild. The app observes `BleManager` state rather than treating Bluetooth
+as guaranteed: `PoweredOn` enables BLE actions, while denied, powered-off, or
+unsupported states remain non-blocking and can be explained by the Home UI.
 
 ## Development commands
 
