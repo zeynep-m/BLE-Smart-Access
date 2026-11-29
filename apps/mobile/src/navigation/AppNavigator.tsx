@@ -3,8 +3,10 @@ import { HomeScreen } from "../screens/HomeScreen";
 import { AccessHistoryScreen } from "../screens/AccessHistoryScreen";
 import { SettingsScreen } from "../screens/SettingsScreen";
 import { HelpScreen } from "../screens/HelpScreen";
+import { LoginScreen } from "../screens/LoginScreen";
 
 export type RootStackParamList = {
+  Login: undefined;
   Home: undefined;
   AccessHistory: undefined;
   Settings: undefined;
@@ -16,6 +18,11 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 export function AppNavigator() {
   return (
     <Stack.Navigator>
+      <Stack.Screen
+        name="Login"
+        component={LoginScreen}
+        options={{ headerShown: false }}
+      />
       <Stack.Screen
         name="Home"
         component={HomeScreen}
