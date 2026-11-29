@@ -26,6 +26,11 @@ defined in [the shared BLE contract](../../contracts/ble/ble-contract.md).
 SW-T18 will add the iOS Bluetooth usage description and permission flow.
 SW-T19–SW-T21 will implement scanning, connection, and identifier handling.
 
+The SW-T19 scanner filters advertisements by the shared access service UUID,
+reports each device once per scan, and returns a cleanup function that stops
+the active scan. It does not treat a device name or BLE identifier as proof of
+authorization.
+
 ## Development commands
 
 From this directory:
