@@ -47,3 +47,14 @@ Not implemented yet: credential verification (`ce_verify`), relay/GPIO, log stor
 | 2026-11-29 | iPhone, nRF Connect | 256 | 309-byte request received complete | 131 bytes, one notification, rc=0 |
 
 The MTU of 256 is the NimBLE preferred MTU on the device side. To be repeated with the team's mobile app (EEE-T10).
+
+## Provisioning (door identity and key)
+
+At boot the firmware reads `door_ble_id`, `device_ref` and the 32-byte `door_key` from NVS namespace `door`. If any value is missing, the log shows `NOT PROVISIONED`, the device status reports `"state":"error"`, and no unlock is possible.
+
+Copy `provision/door.csv.example` to `provision/door.csv` and fill in the values (`door.csv` and `*.bin` are git-ignored; never commit a key). Then:
+
+    python $IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py generate provision/door.csv provision/door_nvs.bin 0x6000
+    python $IDF_PATH/components/partition_table/parttool.py --port <PORT> write_partition --partition-name=nvs --input provision/door_nvs.bin
+
+Development uses plaintext NVS with test keys only. NVS encryption and real door keys come at EEE-T13 (eFuse), before the demo.

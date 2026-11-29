@@ -192,8 +192,9 @@ door_access(uint16_t conn_handle, uint16_t attr_handle,
         } else if (attr_handle == s_status_handle) {
             n = snprintf(buf, sizeof buf,
                          "{\"version\":1,\"type\":\"device_status\",\"device_ref\":%" PRIu32
-                         ",\"door_ble_id\":%" PRIu32 ",\"state\":\"ready\"}",
-                         (uint32_t)DOOR_DEVICE_REF, (uint32_t)DOOR_BLE_ID);
+                         ",\"door_ble_id\":%" PRIu32 ",\"state\":\"%s\"}",
+                         (uint32_t)DOOR_DEVICE_REF, (uint32_t)DOOR_BLE_ID,
+                         door_cfg()->provisioned ? "ready" : "error");
         } else {
             return BLE_ATT_ERR_UNLIKELY;
         }

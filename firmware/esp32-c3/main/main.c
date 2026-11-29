@@ -573,6 +573,7 @@ app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    door_config_load();   /* door ids and key from NVS */
 
     ret = nimble_port_init();
     if (ret != ESP_OK) {
