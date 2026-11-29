@@ -27,6 +27,7 @@
 #include "console/console.h"
 #include "services/gap/ble_svc_gap.h"
 #include "bleprph.h"
+#include "relay.h"
 
 #if CONFIG_EXAMPLE_EXTENDED_ADV
 static uint8_t ext_adv_pattern_1[] = {
@@ -562,6 +563,7 @@ void bleprph_host_task(void *param)
 void
 app_main(void)
 {
+    relay_init();
     int rc;
 
     /* Initialize NVS — it is used to store PHY calibration data */
