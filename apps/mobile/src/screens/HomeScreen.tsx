@@ -84,8 +84,26 @@ export function HomeScreen({ navigation }: Props) {
         <Text style={styles.doorId}>D-104 · Building A, Floor 1</Text>
         <Text style={styles.unlockHint}>{stateContent.hint}</Text>
 
-        {unlockState === "confirming" && <><Pressable style={styles.cancelButton} onPress={confirmUnlock}><Text style={styles.cancelText}>Confirm identity</Text></Pressable><Pressable style={styles.cancelButton} onPress={cancelOpening}><Text style={styles.cancelText}>Cancel</Text></Pressable></>}
-        {unlockState === "opening" && <Pressable style={styles.cancelButton} onPress={cancelOpening}><Text style={styles.cancelText}>Cancel</Text></Pressable>}        {unlockState === "granted" && <Pressable style={styles.cancelButton} onPress={() => setUnlockState("inRange")}><Text style={styles.cancelText}>Dismiss</Text></Pressable>}
+        {unlockState === "confirming" && (
+          <>
+            <Pressable style={styles.cancelButton} onPress={confirmUnlock}>
+              <Text style={styles.cancelText}>Confirm identity</Text>
+            </Pressable>
+            <Pressable style={styles.cancelButton} onPress={cancelOpening}>
+              <Text style={styles.cancelText}>Cancel</Text>
+            </Pressable>
+          </>
+        )}
+        {unlockState === "opening" && (
+          <Pressable style={styles.cancelButton} onPress={cancelOpening}>
+            <Text style={styles.cancelText}>Cancel</Text>
+          </Pressable>
+        )}
+        {unlockState === "granted" && (
+          <Pressable style={styles.cancelButton} onPress={() => setUnlockState("inRange")}>
+            <Text style={styles.cancelText}>Dismiss</Text>
+          </Pressable>
+        )}
         {unlockState === "denied" && <Pressable style={styles.helpLink} onPress={() => navigation.navigate("AccessHistory")}><Text style={styles.helpLinkText}>See details · Get help</Text></Pressable>}
         {(unlockState === "outOfRange" || unlockState === "bluetoothOff" || unlockState === "noInternet" || unlockState === "noDoors") && (
           <Pressable
