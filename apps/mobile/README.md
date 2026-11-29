@@ -31,6 +31,11 @@ prebuild. The app observes `BleManager` state rather than treating Bluetooth
 as guaranteed: `PoweredOn` enables BLE actions, while denied, powered-off, or
 unsupported states remain non-blocking and can be explained by the Home UI.
 
+The SW-T19 scanner filters advertisements by the shared access service UUID,
+reports each device once per scan, and returns a cleanup function that stops
+the active scan. It does not treat a device name or BLE identifier as proof of
+authorization.
+
 ## Development commands
 
 From this directory:
