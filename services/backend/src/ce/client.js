@@ -63,6 +63,17 @@ export function createCeClient({
         request_tag: requestTag,
       }),
 
+    // checkAccess() (CE-T3): -> { decision, reason_code, evaluated_at, credential?, issuance?, detail? }.
+    // The decision is in the body; the HTTP status is 200 for GRANTED and DENIED alike.
+    checkAccess: ({ requestId, userId, doorId, deviceChallenge, context }) =>
+      post("/internal/v1/access/check", {
+        request_id: requestId,
+        user_id: userId,
+        door_id: doorId,
+        device_challenge: deviceChallenge,
+        context,
+      }),
+
     // -> { door_ble_id, key_id, door_key }; shown once to the installer (POST /doors), never stored.
     doorKey: ({ doorBleId }) => post("/internal/v1/doors/key", { door_ble_id: doorBleId }),
   };

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BLE Smart Access System - Backend REST API
-  version: 0.3.3-draft
+  version: 0.3.4-draft
   summary: SW-T4 deliverable. REST API contract and JSON payload schemas for the Node.js/Express backend.
   description: |
     Contract between the Node.js backend and its clients: the React Native iOS app,
@@ -23,6 +23,14 @@ info:
     - `Door.deviceId` is the door's current active device; replacement and history are documented,
       and `DoorUpdate` accepts `deviceId` to replace the device.
     - Local server is plain `http://localhost:3000`; HTTPS applies to shared/demo servers.
+
+    Changes in 0.3.4 (SW-T13, `POST /access/credentials` as implemented):
+    - `doorId` is the door UUID or the u32 `bleId` the door advertises. Unknown fields are a 400.
+    - Mobile tokens only: a dashboard session gets 403 (`Error`, not `CredentialDenied`). 20 requests a minute per user (429).
+    - An unknown door is `403 DOOR_UNKNOWN` from CE, not 404. Any CE problem, including a GRANTED reply without a valid
+      credential, is 503; the backend never grants on its own.
+    - Every decision is stored in `access_decisions` (migration 0010); showing them in `GET /access-logs` as
+      `source: issuance` follows in a later PR.
 
     Changes in 0.3.3 (device routes as implemented in SW-T35, CE-T7 credential v1, contracts/offline-sync):
     - `GET /doors/{bleDoorId}/revocations` and `POST /doors/{bleDoorId}/logs` keep the door's `bleId` (the door
@@ -725,7 +733,9 @@ paths:
         One-outstanding-credential rule (CE-T3): while the user holds an unexpired credential (60 s), a new
         request is denied with `OUTSTANDING_CREDENTIAL`. [OPEN] OQ-1: walking to a second door within 60 s.
 
-        Every call, granted or denied, writes an access-log entry with `source: issuance`.
+        Only for the mobile app: a dashboard token gets 403 with an `Error` body. An unknown door is
+        `403 DOOR_UNKNOWN`. Every call, granted or denied, is recorded in `access_decisions` (shown in
+        `GET /access-logs` as `source: issuance` in a later PR).
       requestBody:
         required: true
         content:
@@ -740,14 +750,17 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
-          description: Access denied by policy. Not an error in the app UI sense; show `reasonCode`.
+          description: |
+            Access denied by policy (`CredentialDenied`, show `message`), or the token is not a mobile token (`Error`).
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CredentialDenied' }
-        '404': { $ref: '#/components/responses/NotFound' }
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/CredentialDenied'
+                  - $ref: '#/components/schemas/Error'
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '503':
-          description: Policy Engine unreachable. The app may fall back to an offline grant if the door allows it (CE-T4).
+          description: Policy Engine unreachable or answered outside the contract. The app may fall back to an offline grant if the door allows it (CE-T4).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1688,8 +1701,13 @@ components:
     CredentialRequest:
       type: object
       required: [doorId, deviceChallenge]
+      additionalProperties: false
       properties:
-        doorId: { type: string, format: uuid }
+        doorId:
+          description: The door UUID, or the u32 `bleId` the door advertises over BLE.
+          oneOf:
+            - { type: string, format: uuid }
+            - { type: integer, minimum: 1, maximum: 4294967295 }
         deviceChallenge:
           type: string
           pattern: '^[A-Za-z0-9_-]{22}$'
@@ -1700,6 +1718,8 @@ components:
         clientTimestamp: { $ref: '#/components/schemas/Timestamp' }
         rssi:
           type: integer
+          minimum: -127
+          maximum: 20
           description: RSSI seen by the phone, for logging only. The door makes the proximity decision.
           example: -58
     AccessCredential:
