@@ -8,6 +8,7 @@ import { createAdminRoutes } from "./admin-routes.js";
 import { createDeviceRoutes } from "./device/device-routes.js";
 import { createRiskRoutes } from "./risk/risk.js";
 import { createLogStream } from "./access-logs/stream.js";
+import { createMyAccessLogRoute } from "./access-logs/access-logs.js";
 import { createAssistantRoutes } from "./assistant/assistant.js";
 import { createCredentialRoutes } from "./access/credentials.js";
 import { createPgUserStore } from "./users/pg-store.js";
@@ -46,6 +47,7 @@ const { handleStreamRoute } = createLogStream({ pool, authService });
 const handleAssistantRoute = createAssistantRoutes({ authService });
 // SW-T13: door credentials for the mobile app, decided by the CE policy engine (CE_SECURITY_URL).
 const handleCredentialRoute = createCredentialRoutes({ pool, authService });
+const handleMyAccessLogRoute = createMyAccessLogRoute({ pool, authService });
 const handleUserRoute = createUserRoutes({
   authService,
   userService: createUserService({ store: createPgUserStore(pool) }),
@@ -122,6 +124,7 @@ async function handleRequest(request, response) {
   if (await handleStreamRoute(request, response)) return;
   if (await handleAssistantRoute(request, response)) return;
   if (await handleCredentialRoute(request, response)) return;
+  if (await handleMyAccessLogRoute(request, response)) return;
   if (await handleAdminRoute(request, response)) return;
   if (!url.pathname.startsWith(apiPrefix)) {
     errorResponse(response, 404, "NOT_FOUND", "Route not found", id);

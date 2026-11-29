@@ -1,35 +1,68 @@
-// Access logs (SW-T4 /access-logs), read-only for now.
-// Source table: access_events (door events uploaded by the device, SW-T3).
-// Not stored yet, so not returned: issuance decisions (`dec-<n>`).
-// riskScore is the latest score of the event from risk_scores (SW-T33).
-import { notFound } from "../auth/errors.js";
+// Access logs (SW-T4 /access-logs and /me/access-logs), read-only.
+// Two sources in one list, newest first:
+//   device:   access_events, door events uploaded by the door (SW-T35), id `door-<bleDoorId>-<seq>`;
+//   issuance: access_decisions, every POST /access/credentials decision (SW-T13), id `dec-<n>`.
+// riskScore is the latest score of a door event from risk_scores (SW-T33); issuance rows have none.
+import { ApiError, notFound } from "../auth/errors.js";
+import { sendError, sendJson } from "../auth/http.js";
+import { requireAuth } from "../auth/middleware.js";
 import { iso, params } from "../lib/db.js";
 import { encodeCursor, readQuery } from "../lib/query.js";
 
-const LOG_ID = /^door-([0-9]{1,10})-([0-9]{1,19})$/;
+const DOOR_LOG_ID = /^door-([0-9]{1,10})-([0-9]{1,19})$/;
+const DECISION_LOG_ID = /^dec-([0-9]{1,19})$/;
 
+// One row shape for both sources, alias `l`. `event_id` is the row's UUID (event_id or decision_id),
+// so keyset cursors and the live stream work the same for both.
 export const LOG_SELECT = `
-  SELECT e.event_id, e.door_id, e.device_sequence, e.user_id, e.credential_ref, e.decision, e.reason_code,
-         e.occurred_at_device, e.received_at_server, e.rssi_dbm, e.offline_review_required, e.reviewed_at,
-         e.reviewed_by_user_id, r.score AS risk_score,
-         (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
-  FROM access_events e
-  JOIN doors d ON d.door_id = e.door_id
-  LEFT JOIN users u ON u.user_id = e.user_id
-  LEFT JOIN LATERAL (
-    SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
-  ) r ON true`;
+  SELECT l.*, (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
+  FROM (
+    SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
+           e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
+           e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id, r.score AS risk_score
+    FROM access_events e
+    LEFT JOIN LATERAL (
+      SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
+    ) r ON true
+    UNION ALL
+    SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
+           a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
+           a.client_rssi, false, NULL::timestamptz, NULL::uuid, NULL::numeric
+    FROM access_decisions a
+  ) l
+  LEFT JOIN doors d ON d.door_id = l.door_id
+  LEFT JOIN users u ON u.user_id = l.user_id`;
 
-// Offline grants need a review (ADR-0003); `flagged` is not stored yet.
+// Offline grants need a review (ADR-0003); `flagged` is not stored yet. Issuance rows never need one.
 const reviewStatus = (row) =>
   !row.offline_review_required ? "not_required" : row.reviewed_at ? "approved" : "pending";
 const REVIEW_SQL = {
-  not_required: "NOT e.offline_review_required",
-  pending: "e.offline_review_required AND e.reviewed_at IS NULL",
-  approved: "e.offline_review_required AND e.reviewed_at IS NOT NULL",
+  not_required: "NOT l.offline_review_required",
+  pending: "l.offline_review_required AND l.reviewed_at IS NULL",
+  approved: "l.offline_review_required AND l.reviewed_at IS NOT NULL",
 };
 
 export function toApiLog(row) {
+  if (row.source === "issuance") {
+    return {
+      id: `dec-${row.decision_seq}`,
+      occurredAt: iso(row.occurred_at_device),
+      receivedAt: iso(row.received_at_server),
+      userId: row.user_id ?? null,
+      userName: row.user_name ?? null,
+      doorId: row.door_id ?? null,
+      doorName: row.door_name ?? null,
+      credentialId: row.credential_ref ? row.credential_ref.replaceAll("-", "") : null,
+      decision: row.decision.toUpperCase(),
+      reasonCode: row.reason_code,
+      source: "issuance",
+      offlineGrant: false,
+      reviewStatus: "not_required",
+      reviewedBy: null,
+      rssi: row.rssi_dbm ?? null,
+      riskScore: null,
+    };
+  }
   return {
     id: `door-${row.door_ble_id}-${row.device_sequence}`,
     occurredAt: iso(row.occurred_at_device),
@@ -51,7 +84,40 @@ export function toApiLog(row) {
   };
 }
 
-export const isLogId = (value) => LOG_ID.test(value) || /^dec-[0-9]{1,19}$/.test(value);
+export const isLogId = (value) => DOOR_LOG_ID.test(value) || DECISION_LOG_ID.test(value);
+
+// filters: { from, to, userId, doorId, decision, source, reviewStatus, minRiskScore } (null = no filter)
+async function listLogs(pool, q) {
+  const empty = { data: [], page: { limit: q.limit, nextCursor: null } };
+  if (q.reviewStatus === "flagged") return empty; // not stored yet
+  const p = params();
+  const where = [];
+  if (q.cursor) {
+    where.push(`(l.occurred_at_device, l.event_id) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
+  }
+  if (q.from) where.push(`l.occurred_at_device >= ${p.add(q.from)}`);
+  if (q.to) where.push(`l.occurred_at_device < ${p.add(q.to)}`);
+  if (q.userId) where.push(`l.user_id = ${p.add(q.userId)}`);
+  if (q.doorId) where.push(`l.door_id = ${p.add(q.doorId)}`);
+  if (q.decision) where.push(`l.decision = ${p.add(q.decision.toLowerCase())}`);
+  if (q.source) where.push(`l.source = ${p.add(q.source)}`);
+  if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
+  if (q.minRiskScore != null) where.push(`l.risk_score >= ${p.add(q.minRiskScore)}`);
+  const { rows } = await pool.query(
+    `${LOG_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+     ORDER BY l.occurred_at_device DESC, l.event_id DESC LIMIT ${p.add(q.limit + 1)}`,
+    p.values,
+  );
+  const page = rows.slice(0, q.limit);
+  const last = page.at(-1);
+  return {
+    data: page.map(toApiLog),
+    page: {
+      limit: q.limit,
+      nextCursor: rows.length > q.limit ? encodeCursor(last.occurred_at_device, last.event_id) : null,
+    },
+  };
+}
 
 export function createAccessLogHandlers({ pool }) {
   return {
@@ -66,49 +132,45 @@ export function createAccessLogHandlers({ pool }) {
         reviewStatus: ["not_required", "pending", "approved", "flagged"],
         minRiskScore: "number01",
       });
-      const empty = { body: { data: [], page: { limit: q.limit, nextCursor: null } } };
-      // Only device events exist so far; flagged reviews are not stored yet.
-      if (q.source === "issuance" || q.reviewStatus === "flagged") return empty;
-      const p = params();
-      const where = [];
-      if (q.cursor) {
-        where.push(`(e.occurred_at_device, e.event_id) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
-      }
-      if (q.from) where.push(`e.occurred_at_device >= ${p.add(q.from)}`);
-      if (q.to) where.push(`e.occurred_at_device < ${p.add(q.to)}`);
-      if (q.userId) where.push(`e.user_id = ${p.add(q.userId)}`);
-      if (q.doorId) where.push(`e.door_id = ${p.add(q.doorId)}`);
-      if (q.decision) where.push(`e.decision = ${p.add(q.decision.toLowerCase())}`);
-      if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
-      if (q.minRiskScore !== null) where.push(`r.score >= ${p.add(q.minRiskScore)}`);
-      const { rows } = await pool.query(
-        `${LOG_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-         ORDER BY e.occurred_at_device DESC, e.event_id DESC LIMIT ${p.add(q.limit + 1)}`,
-        p.values,
-      );
-      const page = rows.slice(0, q.limit);
-      const last = page.at(-1);
-      return {
-        body: {
-          data: page.map(toApiLog),
-          page: {
-            limit: q.limit,
-            nextCursor: rows.length > q.limit ? encodeCursor(last.occurred_at_device, last.event_id) : null,
-          },
-        },
-      };
+      return { body: await listLogs(pool, q) };
     },
 
     async get({ id }) {
-      const match = LOG_ID.exec(id);
-      if (!match) throw notFound("Log entry not found");
-      const { rows } = await pool.query(
-        `${LOG_SELECT} WHERE (to_jsonb(d) -> 'ble_id')::bigint = $1 AND e.device_sequence = $2
-         ORDER BY e.received_at_server DESC LIMIT 1`,
-        [match[1], match[2]],
-      );
+      const door = DOOR_LOG_ID.exec(id);
+      const decision = DECISION_LOG_ID.exec(id);
+      if (!door && !decision) throw notFound("Log entry not found");
+      const { rows } = door
+        ? await pool.query(
+            `${LOG_SELECT} WHERE l.source = 'device' AND (to_jsonb(d) -> 'ble_id')::bigint = $1 AND l.device_sequence = $2
+             ORDER BY l.received_at_server DESC LIMIT 1`,
+            [door[1], door[2]],
+          )
+        : await pool.query(`${LOG_SELECT} WHERE l.source = 'issuance' AND l.decision_seq = $1`, [decision[1]]);
       if (!rows[0]) throw notFound("Log entry not found");
       return { body: toApiLog(rows[0]) };
     },
+  };
+}
+
+// GET /api/v1/me/access-logs: the caller's own history (mobile Access History screen, SW-T24).
+// Any signed-in user; always filtered to the caller. Risk scores and reviewer ids are admin data, so not shown.
+export function createMyAccessLogRoute({ pool, authService }) {
+  return async function handleMyAccessLogRoute(request, response) {
+    const url = new URL(request.url, "http://localhost");
+    if (url.pathname.replace(/\/$/, "") !== "/api/v1/me/access-logs") return false;
+    try {
+      if (request.method !== "GET") throw new ApiError(405, "METHOD_NOT_ALLOWED", "Use GET");
+      const auth = await requireAuth(request, authService);
+      const q = readQuery(url.searchParams, { from: "timestamp", to: "timestamp" });
+      const page = await listLogs(pool, { ...q, userId: auth.user.id });
+      for (const log of page.data) {
+        log.riskScore = null;
+        log.reviewedBy = null;
+      }
+      sendJson(response, 200, page);
+    } catch (error) {
+      sendError(response, error);
+    }
+    return true;
   };
 }

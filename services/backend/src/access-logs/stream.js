@@ -67,7 +67,7 @@ export function createLogStream({
 
   async function load(kind, eventId) {
     if (kind === "access-log") {
-      const { rows } = await pool.query(`${LOG_SELECT} WHERE e.event_id = $1`, [eventId]);
+      const { rows } = await pool.query(`${LOG_SELECT} WHERE l.event_id = $1`, [eventId]);
       return rows[0] && { doorId: rows[0].door_id, event: "access-log", data: toApiLog(rows[0]) };
     }
     const { rows } = await pool.query(

@@ -1,4 +1,4 @@
-// SW-T32 live log stream against PostgreSQL (migrations up to 0009):
+// SW-T32 live log stream against PostgreSQL (migrations up to 0011):
 //   $env:TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/ble_access"; npm test
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -139,6 +139,7 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     if (!pool) return;
     opened.forEach((c) => c.abort());
     await stream?.stop();
+    await pool.query("DELETE FROM access_decisions WHERE user_id = ANY($1)", [[adminId, memberId]]);
     await pool.query("DELETE FROM access_events WHERE door_id = ANY($1)", [[doorA, doorB]]);
     await pool.query("DELETE FROM door_devices WHERE door_id = ANY($1)", [[doorA, doorB]]);
     await pool.query("DELETE FROM doors WHERE door_id = ANY($1)", [[doorA, doorB]]);
@@ -164,7 +165,8 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     const events = reader(response);
     await events.next((e) => e.comments.includes("connected"));
     await insertEvent(doorA, deviceA, 1, { offline: true, rssi: -71 });
-    const event = await events.next((e) => e.event === "access-log");
+    // Other test files run in parallel and write logs too, so wait for this door's event.
+    const event = await events.next((e) => e.event === "access-log" && e.data.doorId === doorA);
     assert.equal(event.data.id, `door-${bleA}-1`);
     assert.equal(event.data.decision, "GRANTED");
     assert.equal(event.data.userName, "Live Member");
@@ -186,12 +188,26 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
          scored_by_client) VALUES (gen_random_uuid(), $1, $2, 'iforest-3', 0.87, 'anomalous', '[]', now(), 'ce-risk')`,
       [eventA, `door-${bleA}-2`],
     );
-    assert.equal((await all.next((e) => e.event === "access-log" && e.data.seq === 2)).data.reasonCode, "TOO_FAR");
-    assert.deepEqual((await all.next((e) => e.event === "risk-update")).data, { logId: `door-${bleA}-2`, riskScore: 0.87 });
+    assert.equal((await all.next((e) => e.event === "access-log" && e.data.doorId === doorA && e.data.seq === 2)).data.reasonCode, "TOO_FAR");
+    assert.deepEqual((await all.next((e) => e.event === "risk-update" && e.data.logId === `door-${bleA}-2`)).data, { logId: `door-${bleA}-2`, riskScore: 0.87 });
     const b = await onlyB.next((e) => e.event === "access-log");
     assert.equal(b.data.doorId, doorB);
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(onlyB.events.filter((e) => e.event).length, 0, "door A events and its risk update were filtered out");
+  });
+
+  test("a door credential decision is pushed as access-log with source issuance (migration 0011)", async () => {
+    const onlyB = reader((await open(withToken(`&doorId=${doorB}`))).response);
+    await onlyB.next((e) => e.comments.includes("connected"));
+    const { rows } = await pool.query(
+      `INSERT INTO access_decisions (decision_id, user_id, door_id, decision, reason_code, evaluated_at, client_rssi)
+       VALUES (gen_random_uuid(), $1, $2, 'denied', 'OUTSIDE_SCHEDULE', now(), -64) RETURNING decision_seq`,
+      [memberId, doorB],
+    );
+    const event = await onlyB.next((e) => e.event === "access-log");
+    assert.equal(event.data.id, `dec-${rows[0].decision_seq}`);
+    assert.deepEqual([event.data.source, event.data.decision, event.data.reasonCode, event.data.rssi, event.data.userName],
+      ["issuance", "DENIED", "OUTSIDE_SCHEDULE", -64, "Live Member"]);
   });
 
   test("the stream ends when the access token expires", async () => {
