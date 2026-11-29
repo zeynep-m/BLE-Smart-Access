@@ -36,6 +36,10 @@ reports each device once per scan, and returns a cleanup function that stops
 the active scan. It does not treat a device name or BLE identifier as proof of
 authorization.
 
+SW-T20 connects to a discovered device with a 5-second timeout, discovers its
+GATT services and characteristics before use, and exposes explicit cleanup for
+the connection. It does not send credentials or open a door.
+
 ## Development commands
 
 From this directory:
