@@ -7,6 +7,9 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false
-    }
+    },
+    "plugins": [
+      "expo-secure-store"
+    ]
   }
 }
