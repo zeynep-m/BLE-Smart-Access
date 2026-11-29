@@ -27,3 +27,7 @@ export const forbidden = (message = "Not allowed for this role") =>
 
 export const validationFailed = (details) =>
   new ApiError(400, "VALIDATION_FAILED", "Request body is invalid", { details });
+
+export const notFound = (message = "Resource does not exist") => new ApiError(404, "NOT_FOUND", message);
+
+export const conflict = (message) => new ApiError(409, "CONFLICT", message);
