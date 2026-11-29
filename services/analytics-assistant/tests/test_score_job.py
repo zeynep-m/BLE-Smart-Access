@@ -14,7 +14,7 @@ from ce_analytics.generate_logs import generate  # noqa: E402
 from ce_analytics.model import MODEL_VERSION, RiskModel, calibrate  # noqa: E402
 from ce_analytics.real_logs import frame_to_access_logs  # noqa: E402
 from ce_analytics.score_job import BATCH_SIZE, run  # noqa: E402
-from ce_analytics.sources import RestSource  # noqa: E402
+from ce_analytics.sources import PAGE_LIMIT, RestSource  # noqa: E402
 
 LOGS = generate(days=21, seed=9)
 ROWS = frame_to_access_logs(LOGS)
@@ -44,6 +44,8 @@ class FakeBackend:
             batch = json.loads(body)
             self.posts.append(batch)
             assert len(batch) <= BATCH_SIZE
+            keys = [(s["logId"], s["modelVersion"]) for s in batch]
+            assert len(keys) == len(set(keys)), "same (logId, modelVersion) twice: the backend answers 400"
             rejected = []
             for s in batch:
                 assert 0 <= s["score"] <= 1 and s["label"] in {"normal", "suspicious", "anomalous"}
@@ -76,6 +78,19 @@ def test_first_run_scores_the_window_and_second_run_only_what_is_new(tmp_path):
     backend.posts.clear()
     r3 = run(source(backend), state, now=NOW)            # nothing new: nothing sent
     assert r3.new_events == 0 and backend.posts == []
+
+
+def test_a_log_returned_on_two_pages_is_scored_and_sent_once(tmp_path):
+    """Paging while new logs arrive can repeat a log on the next page. The backend
+    rejects a batch with the same (logId, modelVersion) twice (400), so the job
+    must send each log once, or it would fail on the same batch every run."""
+    state = tmp_path / "state.json"
+    rows = ROWS[:PAGE_LIMIT] + ROWS[PAGE_LIMIT - 1:]      # last log of page 1 comes again first on page 2
+    backend = FakeBackend(rows)
+    r = run(source(backend), state, now=NOW)
+    sent = [s["logId"] for p in backend.posts for s in p]
+    assert r.window_events == r.new_events == r.sent == len(ROWS)
+    assert len(sent) == len(set(sent)) == len(ROWS)
 
 
 def test_unknown_log_ids_are_reported_and_not_retried(tmp_path):
