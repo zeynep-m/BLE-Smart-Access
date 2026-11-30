@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
@@ -32,9 +32,11 @@ export function LoginScreen({}: Props) {
   return (
     <View style={styles.screen}>
       <View style={styles.content}>
-        <View style={styles.logo}>
-          <Text style={styles.logoText}>B</Text>
-        </View>
+        <Image
+          accessibilityLabel="BLE Smart Access logo"
+          source={require("../../assets/app-icon.png")}
+          style={styles.logo}
+        />
         <Text style={styles.eyebrow}>BLE SMART ACCESS</Text>
         <Text style={styles.title}>Welcome back</Text>
         <Text style={styles.subtitle}>Sign in to access your assigned doors.</Text>
@@ -111,19 +113,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   logo: {
-    alignItems: "center",
     alignSelf: "center",
-    backgroundColor: "#7C3AED",
-    borderRadius: 22,
     height: 72,
-    justifyContent: "center",
     marginBottom: 20,
     width: 72,
-  },
-  logoText: {
-    color: "#FFFFFF",
-    fontSize: 36,
-    fontWeight: "900",
   },
   eyebrow: {
     color: "#A78BFA",
