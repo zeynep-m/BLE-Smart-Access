@@ -95,6 +95,10 @@ def run(source: RestSource, state_path: Path = DEFAULT_STATE, *, dry_run: bool =
 
     source.since = (now - pd.Timedelta(days=history_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     window = source.records()
+    # Paging while new logs arrive can return the same log on two pages. The backend
+    # answers 400 to a batch with the same (logId, modelVersion) twice, and the job
+    # would then fail on the same batch every run, so keep one row per log id.
+    window = window.drop_duplicates("event_id", keep="last").reset_index(drop=True)
     result.window_events = len(window)
     if len(window) < MIN_EVENTS:
         result.skipped_reason = f"only {len(window)} events in the last {history_days} days (need {MIN_EVENTS})"
