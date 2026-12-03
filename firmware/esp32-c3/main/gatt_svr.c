@@ -6,6 +6,7 @@
  * Based on the ESP-IDF NimBLE bleprph example (Apache License 2.0).
  */
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
@@ -20,6 +21,7 @@
 #include "bleprph.h"
 #include "ce_verify.h"
 #include "relay.h"
+#include "access_log.h"
 
 static const char *TAG = "DOOR_GATT";
 
@@ -223,6 +225,7 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
     ce_reason_t r;
     int8_t rssi = 0;
     int cred_len;
+    bool rssi_ok = true;
 
     ESP_LOGI(TAG, "unlock_request received: %u bytes", (unsigned)len); /* length only */
     if (len == 0 || len > REQ_MAX_LEN) {
@@ -244,15 +247,22 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
     if (request_id[0] == '\0' || strstr(s_req, "\"version\":1") == NULL ||
         strstr(s_req, "\"type\":\"unlock_request\"") == NULL ||
         json_str_field(s_req, "credential", cred_b64, sizeof cred_b64) < 0) {
+        if (access_log_append(CE_BAD_FORMAT, NULL, 0, false) != ESP_OK) {
+            ESP_LOGW(TAG, "access log write failed (request already rejected)");
+        }
         send_result(conn_handle, request_id, "error", "invalid_payload");
         goto done;
     }
     cred_len = b64url_decode(cred_b64, strlen(cred_b64), cred, sizeof cred);
     if (cred_len < 0) {
+        if (access_log_append(CE_BAD_FORMAT, NULL, 0, false) != ESP_OK) {
+            ESP_LOGW(TAG, "access log write failed (request already rejected)");
+        }
         send_result(conn_handle, request_id, "error", "invalid_payload");
         goto done;
     }
     if (ble_gap_conn_rssi(conn_handle, &rssi) != 0) {
+        rssi_ok = false;
         rssi = 0; /* unknown: the threshold is permissive until calibration */
     }
 
@@ -262,6 +272,13 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
 
     ESP_LOGI(TAG, "ce_verify reason=%d rssi=%d dBm user=%" PRIu32 " offline=%d",
              (int)r, rssi, ids.authentic ? ids.user_ble_id : 0, ids.offline);
+    /* The record is in flash before the door answers (offline-sync contract). A grant
+     * that cannot be logged is refused: no unlock without an audit record. */
+    if (access_log_append(r, &ids, rssi, rssi_ok) != ESP_OK && r == CE_OK) {
+        ESP_LOGE(TAG, "access log write failed: unlock refused");
+        send_result(conn_handle, request_id, "error", "internal_error");
+        goto done;
+    }
     map_reason(r, &result, &reason);
     send_result(conn_handle, request_id, result, reason);
     if (r == CE_OK) {
@@ -272,6 +289,7 @@ done:
     memset(s_req, 0, sizeof s_req);
     memset(cred_b64, 0, sizeof cred_b64);
     memset(cred, 0, sizeof cred);
+    memset(&ids, 0, sizeof ids);
     return 0;
 }
 
