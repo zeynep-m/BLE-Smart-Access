@@ -3,3 +3,4 @@ sdkconfig
 sdkconfig.old
 provision/*.csv
 provision/*.bin
+__pycache__/

@@ -37,3 +37,27 @@ void relay_selftest(void)
     }
     ESP_LOGW(TAG, "SELFTEST: done");
 }
+
+/* Non-blocking unlock pulse (EEE-T9): relay on now, off by a one-shot timer. */
+#include "esp_timer.h"
+static esp_timer_handle_t s_relay_off_timer;
+
+static void relay_off_cb(void *arg)
+{
+    gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL);
+    ESP_LOGI(TAG, "relay OFF");
+}
+
+void relay_unlock_async(uint32_t ms)
+{
+    if (s_relay_off_timer == NULL) {
+        const esp_timer_create_args_t args = { .callback = relay_off_cb, .name = "relay_off" };
+        if (esp_timer_create(&args, &s_relay_off_timer) != ESP_OK) {
+            return; /* never turn the relay on without a working off timer */
+        }
+    }
+    esp_timer_stop(s_relay_off_timer);
+    gpio_set_level(RELAY_GPIO, RELAY_ACTIVE_LEVEL);
+    ESP_LOGI(TAG, "relay ON for %u ms", (unsigned)ms);
+    esp_timer_start_once(s_relay_off_timer, (uint64_t)ms * 1000);
+}

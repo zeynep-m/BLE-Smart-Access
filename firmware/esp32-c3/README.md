@@ -58,3 +58,45 @@ Copy `provision/door.csv.example` to `provision/door.csv` and fill in the values
     python $IDF_PATH/components/partition_table/parttool.py --port <PORT> write_partition --partition-name=nvs --input provision/door_nvs.bin
 
 Development uses plaintext NVS with test keys only. NVS encryption and real door keys come at EEE-T13 (eFuse), before the demo.
+
+## End-to-end unlock test (EEE-T7 / EEE-T9)
+
+`tools/unlock_test.py` lets a Mac play the phone: it scans for the door, reads
+status and challenge, builds a credential with the **test** door key from
+`provision/door.csv` (via `tools/make_test_credential.py`), writes the unlock
+request and prints the door's answer. Test tooling only; never use it with a
+real door key.
+
+```
+python3 -m venv ~/esp/bletest-venv
+~/esp/bletest-venv/bin/pip install bleak
+cd firmware/esp32-c3
+~/esp/bletest-venv/bin/python tools/unlock_test.py            # one unlock
+~/esp/bletest-venv/bin/python tools/unlock_test.py --replay   # same request twice
+~/esp/bletest-venv/bin/python tools/unlock_test.py --stale    # wait 65 s, then unlock
+```
+
+Disconnect any phone (nRF Connect) first; the door accepts one connection.
+
+### Results on hardware (2026-12-03)
+
+Setup: ESP32-C3 Super Mini, provisioned with door_ble_id=1 / device_ref=1 and a
+test key, relay module on GPIO10, **no solenoid**, MacBook at ~0.5 m.
+
+| Test | Expected | Door log | Relay |
+|---|---|---|---|
+| Valid credential | granted | `ce_verify reason=0`, `granted/null` | ON 3000 ms, then OFF on its own |
+| Same request sent again | denied / replayed_request | `reason=7`, `denied/replayed_request` | stayed OFF for the 2nd request |
+| Challenge older than 60 s | denied / expired_credential | `reason=4`, `denied/expired_credential` | not switched |
+| Malformed request (36 B, from nRF Connect) | error / invalid_payload | `error/invalid_payload` | not switched |
+
+Observations:
+- Request received → result notified: about 10–20 ms on the door (log
+  timestamps have 10 ms resolution). This is door-side time only, not phone
+  end-to-end latency.
+- The client disconnected before the 3 s pulse ended; the relay still turned
+  off on schedule (one-shot timer, independent of the connection).
+- RSSI at ~0.5 m: −37 to −40 dBm (threshold still −100 until calibration, OQ-9).
+
+Not yet tested: solenoid load, GPIO10 boot behaviour with the relay, real door
+key / NVS encryption (EEE-T13), phone app end-to-end latency, RSSI calibration.
