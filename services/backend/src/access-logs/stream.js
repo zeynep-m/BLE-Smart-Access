@@ -23,6 +23,10 @@
 // - Third review of #52: change ids are given out at commit, in commit order (deferred trigger + one advisory
 //   lock, migration 0009), so a transaction that stays open long cannot get an id below one already delivered.
 //   Replayed events pass the same per-event token check as live ones.
+// - Fourth review of #52: rows are loaded in parallel but delivered strictly in change id order (one delivery
+//   chain), so a slow lookup of change 101 cannot let 102 overtake it; events kept during a replay are sent in
+//   id order after it and never twice. A valid cursor with nothing newer replays nothing (no reload), and
+//   pruning always keeps the newest change, so the latest id a dashboard saw stays a valid cursor.
 // - At token expiry the stream sends `session-ended` and closes. EventSource would retry with the same,
 //   expired URL (401), so the dashboard must close it, refresh the token and open a new stream itself.
 import { ApiError, tokenInvalid } from "../auth/errors.js";
@@ -105,6 +109,8 @@ export function createLogStream({
   let starting = null;
   let listening = false;
   let prunedAt = 0;
+  // Live changes are delivered one after another, in the order PostgreSQL notified them (= change id order).
+  let delivering = Promise.resolve();
 
   // Is this stream's token still a valid dashboard admin token? Ends the stream if not.
   async function stillAllowed(client) {
@@ -135,11 +141,17 @@ export function createLogStream({
     };
   }
 
-  // Sends a loaded change to a stream, or keeps it until the stream's replay is done.
+  // Sends a loaded change to a stream, or keeps it until the stream's replay is done. A stream never gets a
+  // change id at or below one it already has, so ids only go up and a reconnect with ?since= skips nothing.
   function deliver(client, changeId, message) {
     const text = sse(message.event, message.data, changeId);
-    if (client.pending) client.pending.push({ changeId, text });
-    else client.response.write(text);
+    if (client.pending) {
+      client.pending.push({ id: BigInt(changeId), text });
+      return;
+    }
+    if (client.lastId !== null && BigInt(changeId) <= client.lastId) return;
+    client.lastId = BigInt(changeId);
+    client.response.write(text);
   }
 
   // A change could not be read: every stream may have missed it, so all of them reconnect with ?since=.
@@ -147,8 +159,19 @@ export function createLogStream({
     for (const client of [...clients]) end(client, reason, "resync");
   }
 
-  async function onPayload(payload) {
-    if (clients.size === 0) return;
+  // Starts loading at once, delivers after every earlier change is delivered.
+  function onPayload(payload) {
+    if (clients.size === 0) return delivering;
+    const work = prepare(payload);
+    delivering = delivering.then(work).catch((error) => {
+      log.error("live log delivery failed", error.message);
+      resyncAll("EVENT_LOAD_FAILED");
+    });
+    return delivering;
+  }
+
+  // Returns the delivery step of one notification; its row lookup is already running.
+  function prepare(payload) {
     let change = null;
     try {
       change = JSON.parse(payload);
@@ -156,45 +179,55 @@ export function createLogStream({
       // handled below
     }
     if (!change || !CHANGE_ID.test(change.change_id) || !KINDS.includes(change.kind) || !isUuid(change.event_id)) {
-      log.error("live log notification is not valid", payload);
-      resyncAll("EVENT_LOAD_FAILED");
-      return;
+      return () => {
+        log.error("live log notification is not valid", payload);
+        resyncAll("EVENT_LOAD_FAILED");
+      };
     }
-    let message;
-    try {
-      message = await load(change.kind, change.event_id);
-    } catch (error) {
-      log.error("live log event could not be loaded", error.message);
-      resyncAll("EVENT_LOAD_FAILED");
-      return;
-    }
-    if (!message) return; // the row was deleted since
-    const targets = [...clients].filter((client) => !client.doorId || client.doorId === message.doorId);
-    await Promise.all(targets.map(async (client) => {
-      if (await stillAllowed(client)) deliver(client, change.change_id, message);
-    }));
+    const loading = load(change.kind, change.event_id).then((message) => ({ message }), (error) => ({ error }));
+    return async () => {
+      const { message, error } = await loading;
+      if (error) {
+        log.error("live log event could not be loaded", error.message);
+        resyncAll("EVENT_LOAD_FAILED");
+        return;
+      }
+      if (!message) return; // the row was deleted since
+      const targets = [...clients].filter((client) => !client.doorId || client.doorId === message.doorId);
+      await Promise.all(targets.map(async (client) => {
+        if (await stillAllowed(client)) deliver(client, change.change_id, message);
+      }));
+    };
   }
 
-  // Deletes changes older than the retention, at most once a minute.
+  // Deletes changes older than the retention, at most once a minute. The newest change always stays, so the
+  // last id a dashboard saw is still a valid cursor after a quiet day.
   async function prune() {
     if (now() - prunedAt < 60_000) return;
     prunedAt = now();
-    await pool.query("DELETE FROM live_log_changes WHERE changed_at < now() - make_interval(secs => $1)",
+    await pool.query(
+      `DELETE FROM live_log_changes WHERE changed_at < now() - make_interval(secs => $1)
+       AND change_id < (SELECT max(change_id) FROM live_log_changes)`,
       [retentionMs / 1000]).catch((error) => log.error("live log changes could not be pruned", error.message));
   }
 
   // Sends every change after `since` to one stream, oldest first. Ids are in commit order (migration 0009),
   // so nothing committed later can have an id at or below `since`.
   async function replay(client, since) {
-    const { rows } = await pool.query(
-      `WITH cursor AS (SELECT 1 FROM live_log_changes WHERE change_id = $1)
-       SELECT c.change_id, c.kind, c.ref_id FROM live_log_changes c
-       WHERE c.change_id > $1 AND EXISTS (SELECT 1 FROM cursor)
-       UNION ALL SELECT NULL, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM cursor)
-       ORDER BY 1 NULLS FIRST LIMIT $2`, // change_id is a bigint: pg returns it as a string
+    // One snapshot: always one row with `found`; change_id is NULL when nothing is newer than the cursor.
+    const { rows: all } = await pool.query(
+      `WITH cursor AS (SELECT EXISTS (SELECT 1 FROM live_log_changes WHERE change_id = $1) AS found)
+       SELECT cursor.found, c.change_id, c.kind, c.ref_id FROM cursor
+       LEFT JOIN LATERAL (
+         SELECT change_id, kind, ref_id FROM live_log_changes
+         WHERE cursor.found AND change_id > $1 ORDER BY change_id LIMIT $2
+       ) c ON true
+       ORDER BY c.change_id`, // change_id is a bigint: pg returns it as a string
       [since, replayLimit + 1],
     );
-    if (rows[0]?.change_id == null) return "CURSOR_EXPIRED"; // pruned, or never existed
+    if (!all[0].found) return "CURSOR_EXPIRED"; // pruned, or never existed
+    client.lastId = BigInt(since);
+    const rows = all.filter((row) => row.change_id != null); // empty: the dashboard is up to date
     if (rows.length > replayLimit) return "TOO_MANY_CHANGES";
     // One load per row: the newest change of each row is enough, the event carries its current state.
     const latest = new Map();
@@ -211,7 +244,7 @@ export function createLogStream({
       if (!(await stillAllowed(client))) return null;
       client.response.write(sse(message.event, message.data, row.change_id));
     }
-    client.replayed = new Set(rows.map((row) => row.change_id));
+    if (rows.length) client.lastId = BigInt(rows.at(-1).change_id);
     return null;
   }
 
@@ -278,7 +311,7 @@ export function createLogStream({
     response.write(`retry: 3000\n: connected\n\n`);
     const expiresAt = auth.claims.exp * 1000;
     // Live events wait in `pending` until `ready` and the replay are written, so the order stays right.
-    const client = { response, token, userId: auth.user.id, doorId, expiresAt, timers: [], pending: [] };
+    const client = { response, token, userId: auth.user.id, doorId, expiresAt, timers: [], pending: [], lastId: null };
     clients.add(client);
     client.timers.push(setInterval(() => response.write(": ping\n\n"), heartbeatMs));
     // Also check while no events arrive, so a disabled admin's idle stream closes too.
@@ -300,9 +333,14 @@ export function createLogStream({
       return;
     }
     if (!clients.has(client)) return;
-    const { pending, replayed } = client;
+    // Kept live events go out in id order; deliver() drops the ones the replay already sent.
+    const pending = client.pending.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     client.pending = null;
-    for (const item of pending) if (!replayed?.has(item.changeId)) response.write(item.text);
+    for (const item of pending) {
+      if (client.lastId !== null && item.id <= client.lastId) continue;
+      client.lastId = item.id;
+      response.write(item.text);
+    }
   }
 
   return {
