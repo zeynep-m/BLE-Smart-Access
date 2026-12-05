@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { conflict, notFound, validationFailed } from "../auth/errors.js";
 import { inTransaction, iso, params, writeAudit } from "../lib/db.js";
-import { encodeCursor, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
+import { cursorTime, encodeCursor, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
 
 export const ONLINE_WINDOW_SECONDS = 5 * 60;
 const OFFLINE_MODES = ["enabled", "disabled"];
@@ -138,7 +138,7 @@ export function createDoorHandlers({ pool }) {
       if (q.cursor) where.push(`(d.created_at, d.door_id) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
       if (q.online !== null) where.push(`online = ${p.add(q.online)}`);
       const { rows } = await pool.query(
-        `SELECT * FROM (${DOOR_SELECT}) AS d ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        `SELECT d.*, ${cursorTime("d.created_at")} AS cursor_time FROM (${DOOR_SELECT}) AS d ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY d.created_at DESC, d.door_id DESC LIMIT ${p.add(q.limit + 1)}`,
         p.values,
       );
@@ -147,7 +147,7 @@ export function createDoorHandlers({ pool }) {
       return {
         body: {
           data: page.map(toApiDoor),
-          page: { limit: q.limit, nextCursor: rows.length > q.limit ? encodeCursor(last.created_at, last.door_id) : null },
+          page: { limit: q.limit, nextCursor: rows.length > q.limit ? encodeCursor(last.cursor_time, last.door_id) : null },
         },
       };
     },

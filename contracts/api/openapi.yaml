@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BLE Smart Access System - Backend REST API
-  version: 0.3.2-draft
+  version: 0.3.3-draft
   summary: SW-T4 deliverable. REST API contract and JSON payload schemas for the Node.js/Express backend.
   description: |
     Contract between the Node.js backend and its clients: the React Native iOS app,
@@ -23,6 +23,13 @@ info:
     - `Door.deviceId` is the door's current active device; replacement and history are documented,
       and `DoorUpdate` accepts `deviceId` to replace the device.
     - Local server is plain `http://localhost:3000`; HTTPS applies to shared/demo servers.
+
+    Changes in 0.3.3 (review of PR #36, admin endpoints):
+    - Door event log ids are `evt-<eventId>` (the `access_events.event_id` UUID, CE's
+      uuid5("<device_id>:<seq>")) instead of `door-<bleDoorId>-<seq>`, which repeats after a device
+      replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
+    - `Schedule` is stored exactly as sent and read by the CE policy engine in this shape; `endTime` before
+      `startTime` is an overnight window, `startTime` equal to `endTime` is rejected (omit the schedule for 24/7).
 
     Changes in 0.3.1:
     - Notification endpoints for SW-T9 (`contracts/api/notifications.md`): `GET /me/notifications`,
@@ -1247,7 +1254,7 @@ components:
       name: logId
       in: path
       required: true
-      description: '`dec-<n>` for issuance decisions, `door-<bleDoorId>-<seq>` for door events'
+      description: '`dec-<n>` for issuance decisions, `evt-<eventId>` (UUID) for door events'
       schema: { type: string }
     NotificationId:
       name: notificationId
@@ -1607,7 +1614,10 @@ components:
     # ---- permissions ----
     Schedule:
       type: object
-      description: Weekly time window. Omit for 24/7 access.
+      description: |
+        Weekly time window. Omit (or send null) for 24/7 access. Stored as sent in
+        `access_grants.schedule_rule` and read by the CE policy engine in this same shape.
+        `endTime` is exclusive; an `endTime` before `startTime` is an overnight window that starts on the listed day.
       required: [days, startTime, endTime]
       properties:
         days:
@@ -1778,7 +1788,7 @@ components:
       properties:
         id:
           type: string
-          description: '`dec-<n>` (issuance) or `door-<bleDoorId>-<seq>` (device)'
+          description: '`dec-<n>` (issuance) or `evt-<eventId>` (device, `access_events.event_id`); opaque to clients'
         occurredAt:
           description: Null for door events queued across a power cut (OQ-4); order those by `seq`
           oneOf:

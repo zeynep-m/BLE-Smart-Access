@@ -1,15 +1,17 @@
 // Access logs (SW-T4 /access-logs), read-only for now.
 // Source table: access_events (door events uploaded by the device, SW-T3).
 // Not stored yet, so not returned: issuance decisions (`dec-<n>`), review status and risk score.
+// A door event's id is `evt-<access_events.event_id>`. event_id is CE's uuid5("<device_id>:<seq>"), unique even
+// when a door's device is replaced and its sequence starts again (review of PR #36); the door's own seq stays in `seq`.
 import { notFound } from "../auth/errors.js";
 import { iso, params } from "../lib/db.js";
-import { encodeCursor, readQuery } from "../lib/query.js";
+import { cursorTime, encodeCursor, isUuid, readQuery } from "../lib/query.js";
 
-const LOG_ID = /^door-([0-9]{1,10})-([0-9]{1,19})$/;
+const LOG_ID = /^evt-([0-9a-f-]{36})$/;
 
 const SELECT = `
   SELECT e.event_id, e.door_id, e.device_sequence, e.user_id, e.credential_ref, e.decision, e.reason_code,
-         e.occurred_at_device, e.received_at_server,
+         e.occurred_at_device, e.received_at_server, ${cursorTime("e.occurred_at_device")} AS cursor_time,
          (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
   FROM access_events e
   JOIN doors d ON d.door_id = e.door_id
@@ -17,7 +19,7 @@ const SELECT = `
 
 export function toApiLog(row) {
   return {
-    id: `door-${row.door_ble_id}-${row.device_sequence}`,
+    id: `evt-${row.event_id}`,
     occurredAt: iso(row.occurred_at_device),
     receivedAt: iso(row.received_at_server),
     userId: row.user_id,
@@ -37,7 +39,12 @@ export function toApiLog(row) {
   };
 }
 
-export const isLogId = (value) => LOG_ID.test(value) || /^dec-[0-9]{1,19}$/.test(value);
+const eventIdOf = (value) => {
+  const match = LOG_ID.exec(value);
+  return match && isUuid(match[1]) ? match[1] : null;
+};
+
+export const isLogId = (value) => eventIdOf(value) !== null || /^dec-[0-9]{1,19}$/.test(value);
 
 export function createAccessLogHandlers({ pool }) {
   return {
@@ -79,20 +86,16 @@ export function createAccessLogHandlers({ pool }) {
           data: page.map(toApiLog),
           page: {
             limit: q.limit,
-            nextCursor: rows.length > q.limit ? encodeCursor(last.occurred_at_device, last.event_id) : null,
+            nextCursor: rows.length > q.limit ? encodeCursor(last.cursor_time, last.event_id) : null,
           },
         },
       };
     },
 
     async get({ id }) {
-      const match = LOG_ID.exec(id);
-      if (!match) throw notFound("Log entry not found");
-      const { rows } = await pool.query(
-        `${SELECT} WHERE (to_jsonb(d) -> 'ble_id')::bigint = $1 AND e.device_sequence = $2
-         ORDER BY e.received_at_server DESC LIMIT 1`,
-        [match[1], match[2]],
-      );
+      const eventId = eventIdOf(id);
+      if (!eventId) throw notFound("Log entry not found");
+      const { rows } = await pool.query(`${SELECT} WHERE e.event_id = $1`, [eventId]);
       if (!rows[0]) throw notFound("Log entry not found");
       return { body: toApiLog(rows[0]) };
     },

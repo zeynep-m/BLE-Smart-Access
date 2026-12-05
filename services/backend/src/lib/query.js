@@ -9,13 +9,21 @@ export const isTimestamp = (value) =>
   !Number.isNaN(Date.parse(value));
 
 // Opaque keyset cursor: { t: sort timestamp, i: tie-breaker id }.
-export const encodeCursor = (time, id) =>
-  Buffer.from(JSON.stringify({ t: new Date(time).toISOString(), i: String(id) })).toString("base64url");
+// PostgreSQL keeps microseconds but a JavaScript Date only milliseconds, so the cursor carries the sort time as
+// text made by PostgreSQL itself (select cursorTime(column) AS cursor_time and pass row.cursor_time). Rounding
+// it to milliseconds would skip rows of the same millisecond between pages (review of PR #36).
+export const cursorTime = (column) =>
+  `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+export const encodeCursor = (time, id) => {
+  if (typeof time !== "string") throw new TypeError("encodeCursor needs the cursor_time text from PostgreSQL");
+  return Buffer.from(JSON.stringify({ t: time, i: String(id) })).toString("base64url");
+};
 
 export function decodeCursor(text) {
   try {
     const { t, i } = JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
-    if (typeof t !== "string" || Number.isNaN(Date.parse(t)) || typeof i !== "string" || i.length > 100) return null;
+    if (typeof t !== "string" || !isTimestamp(t) || typeof i !== "string" || i.length > 100) return null;
     return { time: t, id: i };
   } catch {
     return null;
