@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useAuth } from "../auth/AuthProvider";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
@@ -8,11 +8,6 @@ type Props = NativeStackScreenProps<RootStackParamList, "Settings">;
 
 export function SettingsScreen({ navigation }: Props) {
   const { user, signOut } = useAuth();
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
-  const [biometricEnabled, setBiometricEnabled] = useState(false);
-  const [hapticsEnabled, setHapticsEnabled] = useState(true);
-  const [reduceMotion, setReduceMotion] = useState(false);
-  const [openNearby, setOpenNearby] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
@@ -61,24 +56,22 @@ export function SettingsScreen({ navigation }: Props) {
       <Text style={styles.sectionTitle}>Device</Text>
       <View style={styles.sectionCard}>
         <View style={styles.row}>
-          <View>
+          <View style={styles.rowText}>
             <Text style={styles.rowTitle}>BLE device</Text>
-            <Text style={styles.rowDescription}>Not connected</Text>
-          </View>
-          <View style={styles.statusBadge}>
-            <View style={styles.statusDot} />
-            <Text style={styles.statusText}>Ready</Text>
+            <Text style={styles.rowDescription}>Connection status is not available here yet.</Text>
           </View>
         </View>
         <View style={styles.divider} />
         <View style={styles.row}>
-          <View>
+          <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Biometric unlock</Text>
-            <Text style={styles.rowDescription}>Use Face ID for app access</Text>
+            <Text style={styles.rowDescription}>Face ID for app access is not available yet.</Text>
           </View>
           <Switch
-            value={biometricEnabled}
-            onValueChange={setBiometricEnabled}
+            value={false}
+            disabled
+            accessibilityLabel="Biometric unlock"
+            accessibilityHint="Not available yet."
             trackColor={{ false: "#334155", true: "#7C3AED" }}
             thumbColor="#ffffff"
           />
@@ -88,13 +81,15 @@ export function SettingsScreen({ navigation }: Props) {
       <Text style={styles.sectionTitle}>Notifications</Text>
       <View style={styles.sectionCard}>
         <View style={styles.row}>
-          <View>
+          <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Access notifications</Text>
-            <Text style={styles.rowDescription}>Granted and denied events</Text>
+            <Text style={styles.rowDescription}>Access notifications are not available yet.</Text>
           </View>
           <Switch
-            value={notificationsEnabled}
-            onValueChange={setNotificationsEnabled}
+            value={false}
+            disabled
+            accessibilityLabel="Access notifications"
+            accessibilityHint="Not available yet."
             trackColor={{ false: "#334155", true: "#7C3AED" }}
             thumbColor="#ffffff"
           />
@@ -104,27 +99,27 @@ export function SettingsScreen({ navigation }: Props) {
       <Text style={styles.sectionTitle}>Preferences</Text>
       <View style={styles.sectionCard}>
         <View style={styles.row}>
-          <View>
+          <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Haptics</Text>
-            <Text style={styles.rowDescription}>Use vibration for unlock feedback</Text>
+            <Text style={styles.rowDescription}>Unlock feedback is not available yet.</Text>
           </View>
-          <Switch value={hapticsEnabled} onValueChange={setHapticsEnabled} trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
+          <Switch value={false} disabled accessibilityLabel="Haptics" accessibilityHint="Not available yet." trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
         </View>
         <View style={styles.divider} />
         <View style={styles.row}>
-          <View>
+          <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Reduce motion</Text>
-            <Text style={styles.rowDescription}>Use static unlock states</Text>
+            <Text style={styles.rowDescription}>This preference is not available yet.</Text>
           </View>
-          <Switch value={reduceMotion} onValueChange={setReduceMotion} trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
+          <Switch value={false} disabled accessibilityLabel="Reduce motion" accessibilityHint="Not available yet." trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
         </View>
         <View style={styles.divider} />
         <View style={styles.row}>
-          <View>
+          <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Open near a door</Text>
-            <Text style={styles.rowDescription}>Off by default</Text>
+            <Text style={styles.rowDescription}>Automatic opening is not available yet.</Text>
           </View>
-          <Switch value={openNearby} onValueChange={setOpenNearby} trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
+          <Switch value={false} disabled accessibilityLabel="Open near a door" accessibilityHint="Not available yet." trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
         </View>
       </View>
 
@@ -138,11 +133,14 @@ export function SettingsScreen({ navigation }: Props) {
       </Pressable>
 
       <Pressable
-        style={styles.helpButton}
-        onPress={() => void Linking.openURL("mailto:admin@example.com")}
+        style={[styles.helpButton, styles.helpButtonDisabled]}
+        disabled
         accessibilityRole="button"
+        accessibilityLabel="Contact administrator"
+        accessibilityHint="Not available yet."
+        accessibilityState={{ disabled: true }}
       >
-        <Text style={styles.helpButtonText}>Contact administrator</Text>
+        <Text style={[styles.helpButtonText, styles.helpButtonTextDisabled]}>Contact administrator (not available yet)</Text>
       </Pressable>
 
       {logoutError && <Text style={styles.logoutError}>{logoutError}</Text>}
@@ -248,6 +246,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     minHeight: 76,
   },
+  rowText: {
+    flex: 1,
+    paddingRight: 12,
+  },
   rowTitle: {
     color: "#E5E7EB",
     fontSize: 15,
@@ -257,26 +259,6 @@ const styles = StyleSheet.create({
     color: "#9CA3AF",
     fontSize: 12,
     marginTop: 4,
-  },
-  statusBadge: {
-    alignItems: "center",
-    borderRadius: 999,
-    backgroundColor: "#181423",
-    flexDirection: "row",
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: "#7dd3fc",
-    marginRight: 6,
-  },
-  statusText: {
-    color: "#E5E7EB",
-    fontSize: 11,
-    fontWeight: "800",
   },
   divider: {
     height: 1,
@@ -296,6 +278,13 @@ const styles = StyleSheet.create({
     color: "#A78BFA",
     fontSize: 15,
     fontWeight: "800",
+  },
+  helpButtonDisabled: {
+    borderColor: "#2A2438",
+  },
+  helpButtonTextDisabled: {
+    color: "#9CA3AF",
+    textAlign: "center",
   },
   logoutButton: {
     alignItems: "center",

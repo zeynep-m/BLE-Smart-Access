@@ -32,8 +32,17 @@ export function createMemoryUserStore(authStore) {
       return row;
     },
 
-    async updateUser(id, next, { at, revokeAccess, actorUserId, action, details }) {
+    async updateUser(id, changes, { at, skipIfUnchanged = false, actorUserId, action, details }) {
       const user = users.get(id);
+      if (!user) return null;
+      const next = {
+        displayName: changes.displayName ?? user.displayName,
+        role: changes.role ?? user.role,
+        status: changes.status ?? user.status,
+      };
+      if (skipIfUnchanged && next.displayName === user.displayName &&
+          next.role === user.role && next.status === user.status) return user;
+      const revokeAccess = next.role !== user.role || next.status !== user.status;
       Object.assign(user, next, { updatedAt: at });
       if (revokeAccess) {
         user.tokenVersion += 1;

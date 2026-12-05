@@ -22,11 +22,12 @@ body { margin: 0; min-width: 320px; min-height: 100vh; }
 .login-button:disabled { cursor: wait; opacity: .7; }
 button, input, select { font: inherit; }
 button, select { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .6; }
 
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); }
 .sidebar { position: fixed; inset: 0 auto 0 0; width: 248px; display: flex; flex-direction: column; padding: 24px 16px 18px; border-right: 1px solid #2A2438; background: #181423; }
 .brand { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 8px; font-weight: 800; }
-.brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; background: linear-gradient(135deg, #7C3AED, #0E7490); color: white; }
+.brand-mark { display: block; flex-shrink: 0; width: 34px; height: 34px; }
 .nav { display: grid; gap: 5px; margin-top: 28px; }
 .nav a { min-height: 44px; display: flex; align-items: center; border-radius: 10px; padding: 0 12px; color: #9CA3AF; text-decoration: none; }
 .nav a.active { background: linear-gradient(135deg, #7C3AED, #0E7490); color: white; font-weight: 800; }
@@ -114,7 +115,9 @@ td .department { color: #9CA3AF; font-size: 12px; margin-top: 3px; }
 .empty-state button { min-height: 40px; margin-top: 8px; border: 1px solid #2A2438; border-radius: 9px; background: #181423; color: #A78BFA; }
 .table-footer { display: flex; justify-content: space-between; color: #9CA3AF; font-size: 12px; padding: 12px 4px; }
 .modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(14, 11, 22, .78); }
-.modal { width: min(640px, 100%); border: 1px solid #2A2438; border-radius: 16px; background: #181423; box-shadow: 0 24px 80px rgba(0,0,0,.45); }
+dialog.modal-backdrop { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; color: inherit; }
+dialog.modal-backdrop:not([open]) { display: none; }
+.modal { width: min(640px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; border: 1px solid #2A2438; border-radius: 16px; background: #181423; box-shadow: 0 24px 80px rgba(0,0,0,.45); }
 .form-modal { padding: 24px; }
 .modal-header { display: flex; align-items: start; justify-content: space-between; }
 .modal-header h2 { margin: 4px 0 0; }

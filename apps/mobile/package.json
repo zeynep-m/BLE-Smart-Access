@@ -8,7 +8,8 @@
     "ios": "expo run:ios",
     "typecheck": "tsc --noEmit",
     "test:auth": "node --test src/auth/session.test.cjs",
-    "test:ble": "node --test src/ble/discovery.test.cjs src/ble/adapters.test.cjs src/ble/doorConnection.test.cjs"
+    "test:ble": "node --test src/ble/discovery.test.cjs src/ble/adapters.test.cjs src/ble/doorConnection.test.cjs",
+    "test:settings": "node --test src/screens/SettingsScreen.test.cjs"
   },
   "dependencies": {
     "@react-navigation/native": "^7.1.17",
@@ -16,6 +17,7 @@
     "expo": "^54.0.0",
     "expo-dev-client": "~6.0.21",
     "expo-secure-store": "~15.0.8",
+    "expo-splash-screen": "~31.0.13",
     "expo-status-bar": "~3.0.8",
     "react": "19.1.0",
     "react-native": "0.81.5",
