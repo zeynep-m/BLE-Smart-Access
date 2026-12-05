@@ -178,6 +178,25 @@ describe("GET, PATCH, DELETE /users/{id}", () => {
     assert.equal((await call("GET", "/api/v1/auth/me", { token: memberToken })).status, 200);
   });
 
+  test("a concurrent demotion and deactivation are not undone by a name-only update", async () => {
+    const row = authStore.users.get(MEMBER_ID);
+    row.role = "admin";
+    const service = createUserService({
+      store: {
+        ...userStore,
+        async updateUser(id, changes, options) {
+          row.role = "member";
+          row.status = "disabled";
+          return userStore.updateUser(id, changes, options);
+        },
+      },
+    });
+    const updated = await service.update(MEMBER_ID, { fullName: "Mel M." }, { id: ADMIN_ID });
+    assert.equal(updated.fullName, "Mel M.");
+    assert.equal(updated.role, "user");
+    assert.equal(updated.status, "disabled");
+  });
+
   test("role change ends the user's old tokens", async () => {
     const memberToken = await login("member@example.com", "mobile");
     const token = await login("admin@example.com");

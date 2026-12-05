@@ -16,7 +16,16 @@ export type UserCreate = UserInput & {
   initialPassword: string;
 };
 
-export type UserUpdate = UserInput & { status: User["status"] };
+export type UserUpdate = Partial<Pick<User, "fullName" | "role" | "status">>;
+
+export function changedUserFields(user: User, values: Pick<User, "fullName" | "role" | "status">): UserUpdate {
+  const changes: UserUpdate = {};
+  const fullName = values.fullName.trim();
+  if (fullName !== user.fullName) changes.fullName = fullName;
+  if (values.role !== user.role) changes.role = values.role;
+  if (values.status !== user.status) changes.status = values.status;
+  return changes;
+}
 
 export class UserApiError extends Error {
   constructor(message: string, readonly status?: number, readonly outcomeUnknown = false) {

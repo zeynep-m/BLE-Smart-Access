@@ -48,6 +48,8 @@ deactivation. The backend assigns user IDs; department and email editing are
 not supported. Creating a user requires an initial password. Role and status
 changes revoke that user's active sessions. A failed or interrupted write may
 have succeeded: close the dialog and refresh before retrying.
+Edits submit only changed fields. User dialogs keep keyboard focus within the
+active dialog and restore it when the dialog closes.
 
 Door revocation sync is not yet integrated on `main`; disabling a user does not
 guarantee that an offline door immediately receives the change.

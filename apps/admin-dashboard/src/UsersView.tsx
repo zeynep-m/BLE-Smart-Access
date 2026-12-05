@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  createUser, deactivateUser, listUsers, updateUser, UserApiError,
+  changedUserFields, createUser, deactivateUser, listUsers, updateUser, UserApiError,
   type User, type UserCreate, type UserUpdate,
 } from "./users";
 
@@ -26,7 +26,19 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
   const [actionError, setActionError] = useState("");
   const [actionUncertain, setActionUncertain] = useState(false);
   const [message, setMessage] = useState("");
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const focusAfterRefresh = useRef(false);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const cursor = cursors[cursors.length - 1];
+
+  useLayoutEffect(() => {
+    if (!form && !deactivating && returnFocus.current) {
+      const target = focusAfterRefresh.current ? addButtonRef.current : returnFocus.current;
+      if (target?.isConnected) target.focus();
+      focusAfterRefresh.current = false;
+      returnFocus.current = null;
+    }
+  }, [form, deactivating]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -71,11 +83,12 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
     try {
       if (form.mode === "add" && "initialPassword" in input) {
         await createUser(token, input);
-      } else if (form.mode === "edit" && form.user && "status" in input) {
+      } else if (form.mode === "edit" && form.user && !("initialPassword" in input) && Object.keys(input).length > 0) {
         await updateUser(token, form.user.id, input);
       } else {
         throw new Error("Cannot save this user. Close the form and try again.");
       }
+      focusAfterRefresh.current = true;
       setForm(null);
       setMessage(form.mode === "add" ? "User added." : "User saved.");
       refresh();
@@ -93,6 +106,7 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
     try {
       await deactivateUser(token, deactivating.id);
       setMessage(`${deactivating.fullName} was deactivated.`);
+      focusAfterRefresh.current = true;
       setDeactivating(null);
       refresh();
     } catch (failure) {
@@ -106,7 +120,7 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
     <main className="content">
       <section className="page-heading">
         <div><p className="eyebrow">USER MANAGEMENT</p><h2>Users</h2></div>
-        {canEdit && <button className="primary-button" type="button" onClick={() => { setActionError(""); setActionUncertain(false); setForm({ mode: "add", user: null }); }}>+ Add user</button>}
+        {canEdit && <button ref={addButtonRef} className="primary-button" type="button" onClick={(event) => { returnFocus.current = event.currentTarget; setActionError(""); setActionUncertain(false); setForm({ mode: "add", user: null }); }}>+ Add user</button>}
       </section>
       <form className="toolbar" aria-label="User filters" onSubmit={(event) => {
         event.preventDefault();
@@ -139,8 +153,8 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
                 <td>{user.role === "admin" ? "Administrator" : "User"}</td>
                 <td><span className={`status ${user.status === "active" ? "active" : "inactive"}`}><span aria-hidden="true">●</span>{user.status === "active" ? "Active" : "Inactive"}</span></td>
                 <td>{canEdit ? <div className="row-actions">
-                  <button type="button" onClick={() => { setActionError(""); setActionUncertain(false); setForm({ mode: "edit", user }); }}>Edit</button>
-                  {user.status === "active" && <button className="danger-link" type="button" onClick={() => { setActionError(""); setActionUncertain(false); setDeactivating(user); }}>Deactivate</button>}
+                  <button type="button" onClick={(event) => { returnFocus.current = event.currentTarget; setActionError(""); setActionUncertain(false); setForm({ mode: "edit", user }); }}>Edit</button>
+                  {user.status === "active" && <button className="danger-link" type="button" onClick={(event) => { returnFocus.current = event.currentTarget; setActionError(""); setActionUncertain(false); setDeactivating(user); }}>Deactivate</button>}
                 </div> : <span className="no-action">—</span>}</td>
               </tr>
             ))}
@@ -157,20 +171,74 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
           <button type="button" disabled={loading || !nextCursor} onClick={() => nextCursor && setCursors((value) => [...value, nextCursor])}>Next</button>
         </span>
       </footer>
-      {form && <UserForm key={form.user?.id ?? "new"} {...form} saving={saving} error={actionError} uncertain={actionUncertain} onCancel={() => { setForm(null); if (actionUncertain) refresh(); }} onSave={save} />}
+      {form && <UserForm key={form.user?.id ?? "new"} {...form} saving={saving} error={actionError} uncertain={actionUncertain} onCancel={() => { if (actionUncertain) { focusAfterRefresh.current = true; refresh(); } setForm(null); }} onSave={save} />}
       {deactivating && (
-        <div className="modal-backdrop" role="presentation">
-          <div className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="deactivate-title">
+        <ModalDialog labelId="deactivate-title" alert onCancel={() => { if (!saving) { if (actionUncertain) { focusAfterRefresh.current = true; refresh(); } setDeactivating(null); } }}>
+          <div className="modal confirm-modal">
             <div className="warning-icon">!</div><h2 id="deactivate-title">Deactivate user?</h2>
             <p>{deactivating.fullName} will be disabled and their active sessions will be revoked. Past access records are kept.</p>
             <p>Door revocation sync is not connected yet; deactivation alone may not immediately reach doors.</p>
             {actionError && <div className="login-error" role="alert">{actionError}</div>}
-            <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={() => { setDeactivating(null); if (actionUncertain) refresh(); }}>{actionUncertain ? "Close and refresh" : "Cancel"}</button><button className="danger-button" type="button" disabled={saving || actionUncertain} onClick={deactivate}>{saving ? "Deactivating…" : "Deactivate"}</button></div>
+            <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={() => { if (actionUncertain) { focusAfterRefresh.current = true; refresh(); } setDeactivating(null); }}>{actionUncertain ? "Close and refresh" : "Cancel"}</button><button className="danger-button" type="button" disabled={saving || actionUncertain} onClick={deactivate}>{saving ? "Deactivating…" : "Deactivate"}</button></div>
           </div>
-        </div>
+        </ModalDialog>
       )}
       {message && <button className="toast" type="button" onClick={() => setMessage("")} aria-live="polite">✓ {message}</button>}
     </main>
+  );
+}
+
+function ModalDialog({ children, labelId, alert = false, onCancel, onBackdrop }: {
+  children: ReactNode;
+  labelId: string;
+  alert?: boolean;
+  onCancel: () => void;
+  onBackdrop?: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => { if (dialog.open) dialog.close(); };
+  }, []);
+
+  return (
+    <dialog
+      ref={ref}
+      className="modal-backdrop"
+      role={alert ? "alertdialog" : undefined}
+      aria-modal="true"
+      aria-labelledby={labelId}
+      onCancel={(event) => { event.preventDefault(); onCancel(); }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        } else if (event.key === "Tab") {
+          const dialog = event.currentTarget;
+          const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          )).filter((element) => element.getClientRects().length > 0);
+          const first = controls[0];
+          const last = controls[controls.length - 1];
+          if (!first || !last) {
+            event.preventDefault();
+            dialog.focus();
+          } else if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+            event.preventDefault();
+            first.focus();
+          }
+        }
+      }}
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onBackdrop?.(); }}
+    >
+      {children}
+    </dialog>
   );
 }
 
@@ -190,6 +258,7 @@ function UserForm({ mode, user, saving, error, uncertain, onCancel, onSave }: {
   const [password, setPassword] = useState("");
   const [validationError, setValidationError] = useState("");
   const [discardOpen, setDiscardOpen] = useState(false);
+  const changes = user ? changedUserFields(user, { fullName, role, status }) : null;
   const dirty = fullName !== (user?.fullName ?? "") || email !== (user?.email ?? "") ||
     role !== (user?.role ?? "user") || status !== (user?.status ?? "active") || Boolean(password);
   const requestCancel = () => {
@@ -204,7 +273,7 @@ function UserForm({ mode, user, saving, error, uncertain, onCancel, onSave }: {
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving || uncertain) return;
+    if (saving || uncertain || discardOpen) return;
     if (!fullName.trim() || fullName.trim().length > 120) {
       setValidationError("Full name must be between 1 and 120 characters.");
     } else if (mode === "add" && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))) {
@@ -214,14 +283,14 @@ function UserForm({ mode, user, saving, error, uncertain, onCancel, onSave }: {
     } else {
       setValidationError("");
       if (mode === "add") onSave({ fullName: fullName.trim(), email: email.trim(), role, initialPassword: password });
-      else onSave({ fullName: fullName.trim(), role, status });
+      else if (changes && Object.keys(changes).length > 0) onSave(changes);
     }
   };
 
   return (
     <>
-      <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && requestCancel()}>
-        <form className="modal form-modal" role="dialog" aria-modal="true" aria-labelledby="user-form-title" onSubmit={submit} noValidate>
+      <ModalDialog labelId="user-form-title" onCancel={requestCancel} onBackdrop={requestCancel}>
+        <form className="modal form-modal" onSubmit={submit} noValidate>
           <div className="modal-header"><div><span className="breadcrumb">Users / {mode === "add" ? "Add user" : "Edit user"}</span><h2 id="user-form-title">{mode === "add" ? "Add user" : "Edit user"}</h2></div><button className="icon-button" type="button" aria-label="Close" disabled={saving} onClick={requestCancel}>×</button></div>
           <p className="required-note">Fields marked * are required.</p>
           <div className="form-grid">
@@ -234,10 +303,10 @@ function UserForm({ mode, user, saving, error, uncertain, onCancel, onSave }: {
           </div>
           {mode === "edit" && <p className="required-note">Changing a user's role or status ends their active sessions. Door revocation sync is not connected yet. Email cannot be changed here.</p>}
           {(validationError || error) && <div className="login-error" role="alert">{validationError || error}</div>}
-          <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={requestCancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain}>{saving ? "Saving…" : "Save user"}</button></div>
+          <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={requestCancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain || (mode === "edit" && !!changes && Object.keys(changes).length === 0)}>{saving ? "Saving…" : "Save user"}</button></div>
         </form>
-      </div>
-      {discardOpen && <div className="modal-backdrop" role="presentation"><div className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="discard-title"><div className="warning-icon">!</div><h2 id="discard-title">Discard changes?</h2><p>Your unsaved user changes will be lost.</p><div className="modal-actions"><button className="secondary-button" type="button" onClick={() => setDiscardOpen(false)}>Cancel</button><button className="danger-button" type="button" onClick={onCancel}>Discard changes</button></div></div></div>}
+      </ModalDialog>
+      {discardOpen && <ModalDialog labelId="discard-title" alert onCancel={() => setDiscardOpen(false)}><div className="modal confirm-modal"><div className="warning-icon">!</div><h2 id="discard-title">Discard changes?</h2><p>Your unsaved user changes will be lost.</p><div className="modal-actions"><button className="secondary-button" type="button" onClick={() => setDiscardOpen(false)}>Cancel</button><button className="danger-button" type="button" onClick={onCancel}>Discard changes</button></div></div></ModalDialog>}
     </>
   );
 }

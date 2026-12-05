@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createUser, deactivateUser, listUsers, updateUser, UserApiError } from "./users";
+import { changedUserFields, createUser, deactivateUser, listUsers, updateUser, UserApiError, type User } from "./users";
 
-const user = {
+const user: User = {
   id: "6f1d0c2e-8a3b-4c1e-9d7a-2b5e4f6a8c01",
   fullName: "Ada Admin",
   email: "ada@example.com",
@@ -12,6 +12,19 @@ const user = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("user API", () => {
+  it("only sends edited fields and treats unchanged or whitespace-only edits as no-ops", async () => {
+    expect(changedUserFields(user, { fullName: " Ada Admin ", role: "admin", status: "active" })).toEqual({});
+    const changes = changedUserFields(user, { fullName: " Ada New ", role: "admin", status: "active" });
+    expect(changes).toEqual({ fullName: "Ada New" });
+    expect(changedUserFields(user, { fullName: user.fullName, role: "user", status: "disabled" }))
+      .toEqual({ role: "user", status: "disabled" });
+
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...user, fullName: "Ada New", role: "user", status: "disabled" })));
+    vi.stubGlobal("fetch", fetchMock);
+    await updateUser("token", user.id, changes);
+    expect(fetchMock.mock.calls[0][1].body).toBe(JSON.stringify({ fullName: "Ada New" }));
+  });
+
   it("requests a filtered page with the access token and returns the next cursor", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       data: [user], page: { limit: 50, nextCursor: "next+cursor" },

@@ -105,4 +105,49 @@ describe("PostgreSQL user store", { skip: !url && "TEST_DATABASE_URL is not set"
     assert.deepEqual(page1.data.map((user) => user.id), [first.id]);
     assert.deepEqual(page2.data.map((user) => user.id), [second.id]);
   });
+
+  test("a blocked name update preserves a concurrent demotion and deactivation", async () => {
+    const user = await service.create(
+      { email: `race-${tag}@example.com`, fullName: "Race User", role: "admin", initialPassword: "first-password" },
+      { id: adminId },
+    );
+    created.push(user.id);
+    const blocker = await pool.connect();
+    let pending;
+    let transactionOpen = false;
+    try {
+      await blocker.query("BEGIN");
+      transactionOpen = true;
+      const { rows } = await blocker.query("SELECT pg_backend_pid() AS pid");
+      await blocker.query("SELECT user_id FROM users WHERE user_id = $1 FOR UPDATE", [user.id]);
+      pending = service.update(user.id, { fullName: "Renamed" }, { id: adminId });
+      let blocked = false;
+      for (let attempt = 0; attempt < 100 && !blocked; attempt++) {
+        const result = await pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+          [rows[0].pid],
+        );
+        blocked = result.rowCount > 0;
+        if (!blocked) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.ok(blocked, "the concurrent update must wait for the row lock");
+      await blocker.query(
+        "UPDATE users SET system_role = 'member', account_status = 'disabled', token_version = token_version + 1 WHERE user_id = $1",
+        [user.id],
+      );
+      await blocker.query("COMMIT");
+      transactionOpen = false;
+      const updated = await pending;
+      assert.deepEqual(
+        { name: updated.fullName, role: updated.role, status: updated.status },
+        { name: "Renamed", role: "user", status: "disabled" },
+      );
+      const result = await pool.query("SELECT token_version FROM users WHERE user_id = $1", [user.id]);
+      assert.equal(result.rows[0].token_version, 2);
+    } finally {
+      if (transactionOpen) await blocker.query("ROLLBACK");
+      blocker.release();
+      if (pending) await Promise.allSettled([pending]);
+    }
+  });
 });
