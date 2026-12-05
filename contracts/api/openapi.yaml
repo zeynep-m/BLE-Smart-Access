@@ -39,6 +39,8 @@ info:
     - `503 ServiceUnavailable` when the CE security service is unreachable (the door retries).
     - Review of PR #38: revocation lists cover the last 10 minutes (not 24 hours), leave out re-granted active
       users, and are never cut: more than 256 users is `503 REVOCATION_LIST_TOO_LARGE`.
+    - Second review of PR #38: a re-granted user stays on the list for 90 s after the revoke (old credentials
+      live up to 60 s); over 256 users only entries older than 90 s may be left out, else 503.
     - Review of PR #36: door event log ids are `evt-<eventId>` (the `access_events.event_id` UUID, CE's
       uuid5("<device_id>:<seq>")) instead of `door-<bleDoorId>-<seq>`, which repeats after a device
       replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
@@ -1062,9 +1064,13 @@ paths:
         version lower than the one it holds (contracts/offline-sync).
 
         The window is short because a credential works for at most 60 s and revoked users get no new ones.
-        A user who is active again and holds a grant on this door that is valid now is left out (re-grant).
-        The list is never cut: with more than 256 users the backend answers 503 `REVOCATION_LIST_TOO_LARGE`
-        and signs nothing; the door keeps its old list and counts as offline after 10 minutes without a new one.
+        A user who is active again and holds a grant on this door that is valid now is left out (re-grant), but
+        only 90 s after the change: until then a credential from the old grant (60 s at the door) could still
+        open it, e.g. outside a more restrictive new schedule.
+        No user whose credential may still work is ever left out: with more than 256 users the newest 256 are
+        signed only if everyone left out changed more than 90 s ago; otherwise the backend answers 503
+        `REVOCATION_LIST_TOO_LARGE` and signs nothing. The door keeps its old list and counts as offline after
+        10 minutes without a new one (contracts/offline-sync describes what that means for the door).
 
         Request authentication (OQ-8): the door sends `X-CE-Tag = hex(HMAC-SHA256(door_key,
         "ce-revreq/v1\n" + bleDoorId + "\n" + nonce))`. The backend passes it to the CE service with the sign call;
