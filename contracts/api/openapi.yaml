@@ -1040,7 +1040,8 @@ paths:
         The window is short because a credential works for at most 60 s and revoked users get no new ones.
         A user who is active again and holds a grant on this door that is valid now is left out (re-grant), but
         only 90 s after the change: until then a credential from the old grant (60 s at the door) could still
-        open it, e.g. outside a more restrictive new schedule.
+        open it, e.g. outside a more restrictive new schedule. A user whose grant here was narrowed in place
+        (`PATCH /permissions`) is listed for the same 90 s, so credentials issued under the old rules stop working.
         No user whose credential may still work is ever left out: with more than 256 users the newest 256 are
         signed only if everyone left out changed more than 90 s ago; otherwise the backend answers 503
         `REVOCATION_LIST_TOO_LARGE` and signs nothing. The door keeps its old list and counts as offline after
