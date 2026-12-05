@@ -11,6 +11,13 @@ Habits (usual doors, usual hours) are learned from `history` (the training
 window kept by the model) plus the batch being scored, so one batch of a few
 days is judged against weeks of behaviour, and a slow attack cannot quietly
 become its own baseline.
+
+Records whose time is only the upload time (`time_source == "server_receipt"`: queued by a door
+across a power cut, OQ-4) say nothing about when the access happened. They do not teach habits and
+get neutral values for every hour-of-day and minute-window feature (the entity's usual hour, no
+deviation, only themselves in the 2/10-minute windows, a usual gap), so an upload at 3 a.m. is not
+an "unusual time of day". Their decision, reason, door and RSSI still count, and so do the multi-day
+windows (a few hours of error do not matter there).
 """
 from __future__ import annotations
 
@@ -30,6 +37,7 @@ FEATURES = [
 ]
 
 MIN_HABIT_EVENTS = 8          # fewer events than this: too little history to call an hour unusual
+UPLOAD_TIME = "server_receipt"  # AccessLog.timeSource: `time` is when the record reached the backend
 OFF_HABIT_HOURS = 0.5         # an entry this far outside the usual band counts as a weak signal
 
 
@@ -38,6 +46,8 @@ def _prepare(df: pd.DataFrame) -> pd.DataFrame:
     df["time"] = pd.to_datetime(df["time"], utc=True).dt.tz_convert("Europe/Istanbul")
     user = df["user_id"].astype(object).where(df["user_id"].notna(), None)
     df["entity"] = [u if u is not None else f"door:{d}" for u, d in zip(user, df["door_id"])]
+    source = df["time_source"] if "time_source" in df.columns else pd.Series(None, index=df.index, dtype=object)
+    df["_exact"] = (source != UPLOAD_TIME).to_numpy()
     return df
 
 
@@ -96,11 +106,19 @@ def build_features(df: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.
         full = target.assign(_target=True)
     full = full.reset_index(drop=True).sort_values(["time", "event_id"], kind="stable")
 
+    exact = full["_exact"].astype(bool)
     hour = full["time"].dt.hour + full["time"].dt.minute / 60
+    weekend = (full["time"].dt.weekday >= 5).astype(float)
+    # Habits come from exact times only; an upload-time record takes its entity's usual hour and day type.
+    exact_hour = hour.where(exact)
+    usual_hour = exact_hour.groupby(full["entity"]).transform("median")
+    usual_hour = usual_hour.fillna(exact_hour.median() if exact.any() else 12.0)
+    usual_weekend = weekend.where(exact).groupby(full["entity"]).transform("mean").fillna(0.0).round()
+    hour = hour.where(exact, usual_hour)
     f = pd.DataFrame(index=full.index)
     f["hour_sin"] = np.sin(2 * np.pi * hour / 24)
     f["hour_cos"] = np.cos(2 * np.pi * hour / 24)
-    f["is_weekend"] = (full["time"].dt.weekday >= 5).astype(float)
+    f["is_weekend"] = weekend.where(exact, usual_weekend)
     f["is_denied"] = (full["event"] == "DENIED").astype(float)
     f["is_security_reason"] = full["reason"].isin(SECURITY).astype(float)
     f["is_policy_reason"] = full["reason"].isin(POLICY).astype(float)
@@ -110,23 +128,30 @@ def build_features(df: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.
     pair = full.groupby(["entity", "door_id"], dropna=False)["event_id"].transform("count")
     total = full.groupby("entity")["event_id"].transform("count")
     f["door_familiarity"] = pair / total
-    by = hour.groupby(full["entity"])
-    diff = (hour - by.transform("median")).abs()
-    f["hour_deviation"] = np.minimum(diff, 24 - diff)
+    by = exact_hour.groupby(full["entity"])
+    diff = (hour - usual_hour).abs()
+    f["hour_deviation"] = np.minimum(diff, 24 - diff).where(exact, 0.0)
     # Distance (hours) outside the entity's usual 5th-95th percentile band: 0 inside the habit.
     # Unlike the median, the band is not moved much by a handful of drifting entries.
     lo, hi = by.transform(lambda h: h.quantile(0.05)), by.transform(lambda h: h.quantile(0.95))
-    outside = np.maximum(lo - hour, 0) + np.maximum(hour - hi, 0)
-    f["hours_outside_habit"] = outside.where(total >= MIN_HABIT_EVENTS, 0.0)
+    outside = (np.maximum(lo - hour, 0) + np.maximum(hour - hi, 0)).fillna(0.0)
+    exact_total = exact.groupby(full["entity"]).transform("sum")
+    f["hours_outside_habit"] = outside.where((exact_total >= MIN_HABIT_EVENTS) & exact, 0.0)
 
     full = full.sort_values(["entity", "time", "event_id"], kind="stable")
-    w10m = _windows(full, pd.Timedelta(minutes=10))
-    w2m = _windows(full, pd.Timedelta(minutes=2))
+    # Minute windows over exact times only: a door's whole queue arrives with one upload time and would
+    # look like a burst. An upload-time record counts only itself.
+    timed = full[full["_exact"].astype(bool)]
+    w10m = _windows(timed, pd.Timedelta(minutes=10))
+    w2m = _windows(timed, pd.Timedelta(minutes=2))
     w7d = _windows(full, pd.Timedelta(days=3.5))
-    f.loc[full.index, "denials_10min"] = w10m["denied"]
-    f.loc[full.index, "doors_10min"] = w10m["doors"]
-    f.loc[full.index, "events_2min"] = w2m["count"]
-    f.loc[full.index, "doors_2min"] = w2m["doors"]
+    alone = full.index[~full["_exact"].astype(bool).to_numpy()]
+    f.loc[timed.index, "denials_10min"] = w10m["denied"]
+    f.loc[timed.index, "doors_10min"] = w10m["doors"]
+    f.loc[timed.index, "events_2min"] = w2m["count"]
+    f.loc[timed.index, "doors_2min"] = w2m["doors"]
+    f.loc[alone, "denials_10min"] = f.loc[alone, "is_denied"]
+    f.loc[alone, ["doors_10min", "events_2min", "doors_2min"]] = 1.0
     f.loc[full.index, "denials_7d"] = w7d["denied"]
     f.loc[full.index, "denied_doors_7d"] = w7d["denied_doors"]
     # Slow attacks repeat a weak signal day after day: count it over the surrounding week.
@@ -136,8 +161,10 @@ def build_features(df: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.
     f.loc[full.index, "off_habit_7d"] = _window_sum(full, off, week)
     f.loc[full.index, "multi_door_7d"] = _window_sum(full, multi, week)
 
-    gap = full.groupby("entity")["time"].diff().dt.total_seconds()
-    f["log_gap_s"] = np.log1p(gap.reindex(f.index).fillna(86_400).clip(lower=0))
+    gap = timed.groupby("entity")["time"].diff().dt.total_seconds()
+    log_gap = np.log1p(gap.reindex(f.index).fillna(86_400).clip(lower=0))
+    usual_gap = log_gap.where(full["_exact"].astype(bool)).groupby(full["entity"]).transform("median")
+    f["log_gap_s"] = log_gap.where(full["_exact"].astype(bool), usual_gap.fillna(np.log1p(86_400)))
     f["rssi"] = pd.to_numeric(full["rssi"], errors="coerce").reindex(f.index).fillna(-60.0)
 
     keep = full["_target"].reindex(f.index).to_numpy(dtype=bool)
