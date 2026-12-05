@@ -9,10 +9,9 @@ import { ApiError, notFound } from "../auth/errors.js";
 import { sendError, sendJson } from "../auth/http.js";
 import { requireAuth } from "../auth/middleware.js";
 import { iso, params } from "../lib/db.js";
-import { cursorTime, encodeCursor, isUuid, readQuery } from "../lib/query.js";
+import { cursorTime, decisionSeqOf, encodeCursor, isUuid, readQuery } from "../lib/query.js";
 
 const DOOR_LOG_ID = /^evt-([0-9a-f-]{36})$/;
-const DECISION_LOG_ID = /^dec-([0-9]{1,19})$/;
 
 // One row shape for both sources, alias `l`. `event_id` is the row's UUID (event_id or decision_id),
 // so keyset cursors and the live stream work the same for both.
@@ -95,7 +94,7 @@ const eventIdOf = (value) => {
   return match && isUuid(match[1]) ? match[1] : null;
 };
 
-export const isLogId = (value) => eventIdOf(value) !== null || DECISION_LOG_ID.test(value);
+export const isLogId = (value) => eventIdOf(value) !== null || decisionSeqOf(value) !== null;
 
 // filters: { from, to, userId, doorId, decision, source, reviewStatus, minRiskScore } (null = no filter)
 async function listLogs(pool, q) {
@@ -148,11 +147,11 @@ export function createAccessLogHandlers({ pool }) {
 
     async get({ id }) {
       const eventId = eventIdOf(id);
-      const decision = DECISION_LOG_ID.exec(id);
-      if (!eventId && !decision) throw notFound("Log entry not found");
+      const decisionSeq = decisionSeqOf(id);
+      if (!eventId && !decisionSeq) throw notFound("Log entry not found");
       const { rows } = eventId
         ? await pool.query(`${LOG_SELECT} WHERE l.source = 'device' AND l.event_id = $1`, [eventId])
-        : await pool.query(`${LOG_SELECT} WHERE l.source = 'issuance' AND l.decision_seq = $1`, [decision[1]]);
+        : await pool.query(`${LOG_SELECT} WHERE l.source = 'issuance' AND l.decision_seq = $1`, [decisionSeq]);
       if (!rows[0]) throw notFound("Log entry not found");
       return { body: toApiLog(rows[0]) };
     },

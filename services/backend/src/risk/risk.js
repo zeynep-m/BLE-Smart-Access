@@ -9,7 +9,7 @@ import { ApiError, validationFailed } from "../auth/errors.js";
 import { sendError, sendJson } from "../auth/http.js";
 import { requireAuth, requireDashboardAdmin, requireService } from "../auth/middleware.js";
 import { iso, params } from "../lib/db.js";
-import { isTimestamp, isUuid, readQuery } from "../lib/query.js";
+import { decisionSeqOf, isTimestamp, isUuid, readQuery } from "../lib/query.js";
 
 const PATH = "/api/v1/risk/scores";
 export const MAX_BATCH = 200;
@@ -19,8 +19,7 @@ const LABELS = ["normal", "suspicious", "anomalous"];
 const FIELDS = ["logId", "score", "label", "topFactors", "scoredAt", "modelVersion"];
 // Door events are `evt-<access_events.event_id>` (review of PR #36: bleId + seq repeats after a device replacement).
 const DOOR_LOG_ID = /^evt-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
-// Credential decisions (access_decisions.decision_seq, migration 0010) can be scored too (migration 0012).
-const DECISION_LOG_ID = /^dec-([0-9]{1,18})$/;
+// Credential decisions `dec-<decision_seq>` (migration 0010) can be scored too (migration 0012); see decisionSeqOf.
 const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 export function createClientRateLimiter({ max, windowMs }, now = () => Date.now()) {
@@ -121,7 +120,7 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
     async store(scores, clientId) {
       // Map API log ids to their rows: evt-<event_id> (door event) or dec-<n> (credential decision, review of #61).
       const events = [...new Set(scores.map((s) => s.logId).filter((id) => DOOR_LOG_ID.test(id)))];
-      const decisions = [...new Set(scores.map((s) => s.logId).filter((id) => DECISION_LOG_ID.test(id)))];
+      const decisions = [...new Set(scores.map((s) => s.logId).filter((id) => decisionSeqOf(id) !== null))];
       const targetOf = new Map(); // logId -> { event_id } | { decision_id }
       if (events.length) {
         const { rows } = await pool.query(
@@ -137,7 +136,7 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
           `SELECT x.log_id, a.decision_id
            FROM unnest($1::text[], $2::bigint[]) AS x(log_id, seq)
            JOIN access_decisions a ON a.decision_seq = x.seq`,
-          [decisions, decisions.map((id) => DECISION_LOG_ID.exec(id)[1])],
+          [decisions, decisions.map(decisionSeqOf)],
         );
         for (const row of rows) targetOf.set(row.log_id, { decision_id: row.decision_id });
       }

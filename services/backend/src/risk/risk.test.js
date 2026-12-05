@@ -293,6 +293,18 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     assert.deepEqual(list.body.data.map((s) => [s.logId, s.score]), [[dec, 0.86]]);
   });
 
+  test("dec- ids past PostgreSQL's bigint are unknown logs, not a database error (review of #50)", async () => {
+    const huge = ["dec-9223372036854775808", "dec-99999999999999999999", "dec-0", "dec-007"];
+    const res = await call("POST", "/api/v1/risk/scores", {
+      as: riskToken, body: [...huge.map((id) => score(id)), score(logId(1), { score: 0.0434, label: "normal", topFactors: [] })],
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { stored: 1, rejected: huge.map((logId) => ({ logId, reason: "UNKNOWN_LOG" })) });
+    for (const id of ["dec-9223372036854775808", "dec-9223372036854775807", "dec-99999999999999999999"]) {
+      assert.equal((await call("GET", `/api/v1/access-logs/${id}`, { as: adminToken })).status, 404, id);
+    }
+  });
+
   test("device replacement: the same bleId and seq on the new device is a different log, scored on its own", async () => {
     // Review of #36/#50: door-<bleId>-<seq> repeated after a device swap. Log ids are evt-<event_id> now.
     const newDevice = randomUUID();
