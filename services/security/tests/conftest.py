@@ -23,8 +23,10 @@ from ce_security.sim.door import DoorSimulator  # noqa: E402
 
 # Wednesday 7 October 2026, 10:00 in Istanbul (UTC+3).
 SIM_START = datetime(2026, 10, 7, 7, 0, tzinfo=timezone.utc)
-WEEKDAYS_8_20 = {"days": [1, 2, 3, 4, 5], "start": "08:00", "end": "20:00", "time_zone": "Europe/Istanbul"}
-WEEKDAYS_9_17 = {"days": [1, 2, 3, 4, 5], "start": "09:00", "end": "17:00", "time_zone": "Europe/Istanbul"}
+WEEKDAYS_8_20 = {"days": ["MON", "TUE", "WED", "THU", "FRI"], "startTime": "08:00", "endTime": "20:00",
+                 "timezone": "Europe/Istanbul"}
+WEEKDAYS_9_17 = {"days": ["MON", "TUE", "WED", "THU", "FRI"], "startTime": "09:00", "endTime": "17:00",
+                 "timezone": "Europe/Istanbul"}
 
 
 def uid(n: int) -> str:
@@ -32,14 +34,21 @@ def uid(n: int) -> str:
     return f"00000000-0000-4000-8000-{n:012d}"
 
 
+# database/seed.sql: user002 and test-door-001; users.ble_id / doors.ble_id come from the sequences, in insert order.
 USER = uid(2)
+USER_BLE = 2
 DOOR = uid(101)
+DOOR_BLE = 1
+DOOR2 = uid(102)
+DOOR2_BLE = 2
 DEVICE = uid(201)
+CHALLENGE_B64 = "AAAAAAAAAAAAAAAAAAAAAA"      # 16 zero bytes
 
 
-def door_ctx(door=DOOR, door_status="active", device_id=DEVICE, device_status="active", policy_version=4):
-    return DoorContext(door_id=door, door_status=door_status, device_id=device_id, device_status=device_status,
-                       policy_version=policy_version)
+def door_ctx(door=DOOR, ble_id=DOOR_BLE, door_status="active", device_id=DEVICE, device_status="active",
+             policy_version=4):
+    return DoorContext(door_id=door, ble_id=ble_id, door_status=door_status, device_id=device_id,
+                       device_status=device_status, policy_version=policy_version)
 
 
 def grant(schedule=None, status="active", door=DOOR, valid_from=None, valid_until=None, n=302):
@@ -48,16 +57,21 @@ def grant(schedule=None, status="active", door=DOOR, valid_from=None, valid_unti
                         valid_until=valid_until, schedule_rule={} if schedule is None else schedule)
 
 
-def request(challenge="00" * 16, user=USER, door=DOOR, *, user_ctx="default", door_ctx="default",
-            grants=None, outstanding=None):
+def user_ctx_default(user=USER, ble_id=USER_BLE, **kw):
+    return UserContext(user_id=user, ble_id=ble_id, account_status=kw.pop("account_status", "active"), **kw)
+
+
+def request(challenge=CHALLENGE_B64, user=USER, door=DOOR, *, user_ctx="default", door_ctx="default",
+            grants=None, outstanding=None, user_ble=USER_BLE, door_ble=DOOR_BLE):
     ctx = AccessContext(
-        user=UserContext(user_id=user, account_status="active") if user_ctx == "default" else user_ctx,
-        door=(DoorContext(door_id=door, door_status="active", device_id=DEVICE, device_status="active", policy_version=4)
+        user=user_ctx_default(user, user_ble) if user_ctx == "default" else user_ctx,
+        door=(DoorContext(door_id=door, ble_id=door_ble, door_status="active", device_id=DEVICE,
+                          device_status="active", policy_version=4)
               if door_ctx == "default" else door_ctx),
         grants=[grant(WEEKDAYS_8_20)] if grants is None else grants,
         outstanding_credential=outstanding,
     )
-    return CheckAccessRequest(user_id=user, door_id=door, challenge=challenge, context=ctx)
+    return CheckAccessRequest(user_id=user, door_id=door, device_challenge=challenge, context=ctx)
 
 
 class Clock:
@@ -90,9 +104,9 @@ def sim_clock():
 def make_door(tmp_path, sim_clock):
     counter = {"n": 0}
 
-    def _make(door_id=DOOR, storage=None, **kw):
+    def _make(door_ble_id=DOOR_BLE, storage=None, **kw):
         counter["n"] += 1
-        d = DoorSimulator(door_id, derive_door_key(DEV_MASTER_KEY, door_id),
+        d = DoorSimulator(door_ble_id, derive_door_key(DEV_MASTER_KEY, door_ble_id),
                           storage or tmp_path / f"door{counter['n']}", sim_clock, **kw)
         d.last_sync_uptime = d.uptime_ms()        # start freshly synced unless a test says otherwise
         return d

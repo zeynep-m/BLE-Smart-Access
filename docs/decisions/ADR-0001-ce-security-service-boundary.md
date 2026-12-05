@@ -12,7 +12,7 @@ The report (Sections 3.1–3.3, WBS CE-T1, CE-T7, CE-T17, CE-T18) defines the se
 ## Decision
 
 1. `services/security` is a FastAPI service reachable only from the backend, authenticated with a shared `X-Internal-Token` (secret store / `.env`, never Git).
-2. It is **stateless** and never opens a database connection. For each credential request the backend sends the user, door, grant and outstanding-credential rows as `context`; the service returns the decision and, on ALLOW, the signed credential plus the `credential_issuances` row to insert.
+2. It is **stateless** and never opens a database connection. For each credential request the backend sends the user, door, grant and outstanding-credential rows as `context`; the service returns the decision and, on GRANTED, the signed credential plus the `credential_issuances` row to insert.
 3. The service is the only holder of the master key. It also signs door revocation lists and verifies door log batches, so no other component needs key material.
 4. The backend persists everything and enforces the atomic parts (expire + insert in one transaction, partial unique index), as `docs/architecture/data-model.md` already describes.
 5. Analytics (`services/analytics-assistant`) is a second FastAPI service with the same calling rules; it reads events through the backend API.

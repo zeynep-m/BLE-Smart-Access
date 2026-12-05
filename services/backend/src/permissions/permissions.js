@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { conflict, notFound, validationFailed } from "../auth/errors.js";
 import { inTransaction, iso, params, writeAudit } from "../lib/db.js";
-import { encodeCursor, isTimestamp, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
+import { cursorTime, encodeCursor, isTimestamp, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
 
 const DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
 const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -34,8 +34,9 @@ export function checkSchedule(schedule, details) {
   }
   if (typeof startTime !== "string" || !TIME.test(startTime)) details.push({ field: "schedule.startTime", issue: "must be HH:MM" });
   if (typeof endTime !== "string" || !TIME.test(endTime)) details.push({ field: "schedule.endTime", issue: "must be HH:MM" });
-  if (TIME.test(startTime ?? "") && TIME.test(endTime ?? "") && endTime <= startTime) {
-    details.push({ field: "schedule.endTime", issue: "must be later than startTime" });
+  // endTime before startTime is an overnight window (CE schedule.py); an empty window is not allowed.
+  if (TIME.test(startTime ?? "") && TIME.test(endTime ?? "") && endTime === startTime) {
+    details.push({ field: "schedule.endTime", issue: "must differ from startTime (omit schedule for 24/7)" });
   }
   if (timezone !== undefined && (typeof timezone !== "string" || !validTimezone(timezone))) {
     details.push({ field: "schedule.timezone", issue: "must be an IANA time zone like Europe/Istanbul" });
@@ -77,44 +78,31 @@ function checkWindow(validFrom, validUntil) {
   }
 }
 
-// The CE policy engine reads schedule_rule in its own format (contracts/credentials/README.md):
-// {} = any time, or {"days": [1..7] (ISO, Mon = 1), "start": "HH:MM", "end": "HH:MM", "time_zone": "..."}.
-// The API uses the SW-T4 Schedule shape ("MON", startTime, endTime, timezone), so convert both ways.
+// access_grants.schedule_rule holds the contract's Schedule exactly as the API received it, with no conversion:
+// the CE policy engine (services/security/ce_security/policy/schedule.py, contracts/credentials/README.md) reads
+// {"days":["MON",...],"startTime","endTime","timezone"?} and treats {} as 24/7. Any other shape fails closed there.
 export const DEFAULT_TIMEZONE = "Europe/Istanbul";
 
 export function toScheduleRule(schedule) {
   if (!schedule) return {};
-  return {
-    days: schedule.days.map((d) => DAYS.indexOf(d) + 1).sort((a, b) => a - b),
-    start: schedule.startTime,
-    end: schedule.endTime,
-    time_zone: schedule.timezone ?? DEFAULT_TIMEZONE,
-  };
+  const rule = { days: [...schedule.days], startTime: schedule.startTime, endTime: schedule.endTime };
+  if (schedule.timezone !== undefined) rule.timezone = schedule.timezone;
+  return rule;
 }
 
-// Returns null for "any time". Rules the API cannot express (windows, overnight) are shown as stored days/times
-// where possible; unknown shapes are returned as null only if they mean "any time".
+// {} (or a missing rule) is 24/7, shown as null. A stored rule is returned as it is; the contract's default
+// time zone is filled in for display only, never written back.
 export function fromScheduleRule(rule) {
-  if (!rule || typeof rule !== "object" || Object.keys(rule).length === 0 || rule.always === true) return null;
-  if (Array.isArray(rule.days) && typeof rule.start === "string") {
-    return {
-      days: rule.days.map((n) => DAYS[n - 1]).filter(Boolean),
-      startTime: rule.start,
-      endTime: rule.end,
-      timezone: rule.time_zone ?? DEFAULT_TIMEZONE,
-    };
-  }
-  // Rows written before the CE format was adopted.
-  if (Array.isArray(rule.days) && typeof rule.startTime === "string") {
-    return { ...rule, timezone: rule.timezone ?? DEFAULT_TIMEZONE };
-  }
-  return null;
+  if (!rule || typeof rule !== "object" || Array.isArray(rule) || Object.keys(rule).length === 0) return null;
+  return { ...rule, timezone: rule.timezone ?? DEFAULT_TIMEZONE };
 }
 
 // ---------- database ----------
 
-const SELECT = `SELECT grant_id, user_id, door_id, schedule_rule, valid_from, valid_until, created_at,
-  granted_by_user_id, grant_status FROM access_grants`;
+const COLUMNS = `grant_id, user_id, door_id, schedule_rule, valid_from, valid_until, created_at,
+  granted_by_user_id, grant_status`;
+const SELECT = `SELECT ${COLUMNS} FROM access_grants`;
+const LIST_SELECT = `SELECT ${COLUMNS}, ${cursorTime("created_at")} AS cursor_time FROM access_grants`;
 
 export function toApiPermission(row) {
   return {
@@ -155,7 +143,7 @@ export function createPermissionHandlers({ pool }) {
       if (q.active === true) where.push(nowActive);
       if (q.active === false) where.push(`NOT ${nowActive}`);
       const { rows } = await pool.query(
-        `${SELECT} WHERE ${where.join(" AND ")} ORDER BY created_at DESC, grant_id DESC LIMIT ${p.add(q.limit + 1)}`,
+        `${LIST_SELECT} WHERE ${where.join(" AND ")} ORDER BY created_at DESC, grant_id DESC LIMIT ${p.add(q.limit + 1)}`,
         p.values,
       );
       const page = rows.slice(0, q.limit);
@@ -163,7 +151,7 @@ export function createPermissionHandlers({ pool }) {
       return {
         body: {
           data: page.map(toApiPermission),
-          page: { limit: q.limit, nextCursor: rows.length > q.limit ? encodeCursor(last.created_at, last.grant_id) : null },
+          page: { limit: q.limit, nextCursor: rows.length > q.limit ? encodeCursor(last.cursor_time, last.grant_id) : null },
         },
       };
     },

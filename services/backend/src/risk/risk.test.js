@@ -23,13 +23,13 @@ const score = (logId, extra = {}) => ({
 
 describe("validateScores (no database)", () => {
   test("accepts the contract shape and rejects bad records with one 400 listing every problem", () => {
-    assert.equal(validateScores([score("door-1-1"), score("door-1-2", { topFactors: [] })]).length, 2);
+    assert.equal(validateScores([score("evt-00000000-0000-4000-8000-000000000001"), score("evt-00000000-0000-4000-8000-000000000002", { topFactors: [] })]).length, 2);
     const error = (() => {
       try {
         validateScores([
-          score("door-1-1", { score: 1.2, label: "weird", extra: 1 }),
-          score("door-1-2", { topFactors: ["a", "b", "c", "d"], scoredAt: "yesterday", modelVersion: "" }),
-          score("door-1-3"), score("door-1-3"),
+          score("evt-00000000-0000-4000-8000-000000000001", { score: 1.2, label: "weird", extra: 1 }),
+          score("evt-00000000-0000-4000-8000-000000000002", { topFactors: ["a", "b", "c", "d"], scoredAt: "yesterday", modelVersion: "" }),
+          score("evt-00000000-0000-4000-8000-000000000003"), score("evt-00000000-0000-4000-8000-000000000003"),
         ]);
       } catch (e) {
         return e;
@@ -40,8 +40,8 @@ describe("validateScores (no database)", () => {
       "[0].extra", "[0].label", "[0].score", "[1].modelVersion", "[1].scoredAt", "[1].topFactors", "[3]",
     ]);
     assert.throws(() => validateScores([]), /invalid/);
-    assert.throws(() => validateScores(Array.from({ length: 201 }, (_, i) => score(`door-1-${i}`))), /invalid/);
-    assert.throws(() => validateScores([score("door-1-1", { scoredAt: "2999-01-01T00:00:00Z" })]), /invalid/);
+    assert.throws(() => validateScores(Array.from({ length: 201 }, (_, i) => score(`evt-${randomUUID()}`))), /invalid/);
+    assert.throws(() => validateScores([score("evt-00000000-0000-4000-8000-000000000001", { scoredAt: "2999-01-01T00:00:00Z" })]), /invalid/);
   });
 });
 
@@ -58,7 +58,8 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
   const doorId = randomUUID();
   const deviceId = randomUUID();
   const bleId = 4_000_000_000 + (Number.parseInt(tag, 16) % 200_000_000);
-  const logId = (seq) => `door-${bleId}-${seq}`;
+  const eventIds = { 1: randomUUID(), 2: randomUUID(), 3: randomUUID(), 99: randomUUID() };
+  const logId = (seq) => `evt-${eventIds[seq]}`;
 
   async function call(method, path, { body, as, raw } = {}) {
     const headers = { "content-type": "application/json" };
@@ -87,10 +88,10 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     await pool.query(
       `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, decision, reason_code,
          occurred_at_device, rssi_dbm, offline_review_required) VALUES
-       (gen_random_uuid(), $1, $2, 1, $3, 'granted', 'OK', '2026-11-25T08:00:00Z', -60, false),
-       (gen_random_uuid(), $1, $2, 2, $3, 'denied', 'TOO_FAR', '2026-11-25T09:00:00Z', -91, false),
-       (gen_random_uuid(), $1, $2, 3, $3, 'granted', 'OK', '2026-11-25T23:30:00Z', -58, true)`,
-      [doorId, deviceId, memberId],
+       ($4, $1, $2, 1, $3, 'granted', 'OK', '2026-11-25T08:00:00Z', -60, false),
+       ($5, $1, $2, 2, $3, 'denied', 'TOO_FAR', '2026-11-25T09:00:00Z', -91, false),
+       ($6, $1, $2, 3, $3, 'granted', 'OK', '2026-11-25T23:30:00Z', -58, true)`,
+      [doorId, deviceId, memberId, eventIds[1], eventIds[2], eventIds[3]],
     );
 
     const services = createMemoryServiceClientStore();
@@ -155,7 +156,7 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     });
     const { rows } = await pool.query(
       `SELECT log_id, score::text, label, top_factors, scored_by_client FROM risk_scores r
-       JOIN access_events e USING (event_id) WHERE e.door_id = $1 ORDER BY log_id`,
+       JOIN access_events e USING (event_id) WHERE e.door_id = $1 ORDER BY e.device_sequence`,
       [doorId],
     );
     assert.deepEqual(rows.map((r) => [r.log_id, r.score, r.label]), [
