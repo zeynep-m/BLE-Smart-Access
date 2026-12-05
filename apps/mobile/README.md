@@ -23,6 +23,10 @@ prebuilt iOS project. It is not supported by Expo Go. The BLE service and
 characteristic UUIDs, payloads, retry rules, and security boundaries remain
 defined in [the shared BLE contract](../../contracts/ble/ble-contract.md).
 
+The app icon and splash screen are configured in `app.json`; changes require a
+new native build. If an iOS project already exists, its native assets must be
+updated separately or regenerated before building.
+
 SW-T18 adds the iOS Bluetooth usage description and permission-state helper.
 SW-T19–SW-T21 will implement scanning, connection, and identifier handling.
 

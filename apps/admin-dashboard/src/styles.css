@@ -26,7 +26,7 @@ button, select { cursor: pointer; }
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); }
 .sidebar { position: fixed; inset: 0 auto 0 0; width: 248px; display: flex; flex-direction: column; padding: 24px 16px 18px; border-right: 1px solid #2A2438; background: #181423; }
 .brand { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 8px; font-weight: 800; }
-.brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; background: linear-gradient(135deg, #7C3AED, #0E7490); color: white; }
+.brand-mark { display: block; flex-shrink: 0; width: 34px; height: 34px; }
 .nav { display: grid; gap: 5px; margin-top: 28px; }
 .nav a { min-height: 44px; display: flex; align-items: center; border-radius: 10px; padding: 0 12px; color: #9CA3AF; text-decoration: none; }
 .nav a.active { background: linear-gradient(135deg, #7C3AED, #0E7490); color: white; font-weight: 800; }
