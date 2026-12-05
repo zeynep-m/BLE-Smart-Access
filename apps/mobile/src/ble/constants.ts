@@ -1,0 +1,1 @@
+export const ACCESS_SERVICE_UUID = "7f2a0000-7b4e-4c1a-9d8f-000000000001";
