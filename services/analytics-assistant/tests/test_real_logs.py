@@ -69,10 +69,3 @@ def test_granted_credential_decisions_are_left_out_of_the_evaluation():
     assert any("30 granted credential decisions" in n for n in check(rows)["notes"])
     with_dec, without = evaluate(rows), evaluate(ROWS)
     assert with_dec["train_events"] + with_dec["test_events"] == without["train_events"] + without["test_events"]
-
-
-def test_records_without_an_access_time_are_noted_and_left_out():
-    late = [{**r, "id": f"{r['id']}-old", "timeSource": "server_receipt"} for r in ROWS[:12]]
-    assert any("12 records have timeSource server_receipt" in n for n in check(ROWS + late)["notes"])
-    a, b = evaluate(ROWS + late), evaluate(ROWS)
-    assert a["train_events"] + a["test_events"] == b["train_events"] + b["test_events"]

@@ -31,7 +31,7 @@
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
 python -m pytest services/security/tests                 # 119 unit tests (incl. 17 MitM, credential ID mapping)
-python -m pytest services/analytics-assistant/tests      # 90 tests
+python -m pytest services/analytics-assistant/tests      # 88 tests
 python -m pytest tests/integration/ce_access_flow        # 13 end-to-end tests (incl. validation against contracts/api/openapi.yaml)
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
 python tests/integration/ce_access_flow/demo.py

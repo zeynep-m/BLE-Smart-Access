@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from .model import MODEL_VERSION, RiskModel
-from .sources import for_model, from_access_logs
+from .sources import from_access_logs, one_row_per_attempt
 
 # Reason codes the system produces (services/security/ce_security/protocol/reasons.py).
 POLICY_REASONS = {"OK", "INVALID_REQUEST", "USER_UNKNOWN", "USER_INACTIVE", "USER_REVOKED", "DOOR_UNKNOWN",
@@ -145,10 +145,6 @@ def check(rows: list[dict]) -> dict:
     if issued:
         notes.append(f"{issued} granted credential decisions (source issuance) are left out of the evaluation: "
                      "the door event of the same attempt is scored instead")
-    unplaced = int((col("timeSource") == "server_receipt").sum())
-    if unplaced:
-        notes.append(f"{unplaced} records have timeSource server_receipt (written before a door reboot, time = upload "
-                     "time): they are left out of the evaluation")
     if "label" in raw.columns:
         lab = pd.to_numeric(col("label"), errors="coerce")
         notes.append(f"labels present: {int(lab.sum())} attack records ({lab.mean():.1%})")
@@ -160,7 +156,7 @@ def check(rows: list[dict]) -> dict:
 
 def evaluate(rows: list[dict], test_days: int = 7) -> dict:
     """Train on all but the last `test_days`, score those. Metrics when labels are present."""
-    frame = for_model(from_access_logs(rows))
+    frame = one_row_per_attempt(from_access_logs(rows))
     labels = {str(r["id"]): r for r in rows}
     t = pd.to_datetime(frame["time"], utc=True)
     split = t.max().normalize() - pd.Timedelta(days=test_days - 1)

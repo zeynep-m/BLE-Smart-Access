@@ -114,19 +114,6 @@ def test_a_granted_credential_decision_and_its_door_event_are_scored_as_one_atte
     assert not any(f"dec-{i}" in sent for i in range(20))
 
 
-def test_records_without_an_access_time_are_neither_learned_from_nor_scored(tmp_path):
-    """timeSource server_receipt (PR #50): written before the door's last reboot, so occurredAt is the
-    upload time and all of them share it. Scoring them would read as a burst of accesses."""
-    state = tmp_path / "state.json"
-    upload = ROWS[-1]["occurredAt"]
-    late = [{**r, "id": f"{r['id']}-old", "occurredAt": upload, "timeSource": "server_receipt"} for r in ROWS[:15]]
-    backend = FakeBackend([{**r, "timeSource": "device_uptime"} for r in ROWS] + late)
-    r = run(source(backend), state, now=NOW)
-    sent = {s["logId"] for p in backend.posts for s in p}
-    assert r.window_events == r.sent == len(ROWS) and r.not_modelled == 15
-    assert not any(i.endswith("-old") for i in sent)
-
-
 def test_unknown_log_ids_are_reported_and_not_retried(tmp_path):
     state = tmp_path / "state.json"
     unknown = {ROWS[3]["id"], ROWS[10]["id"]}

@@ -31,7 +31,7 @@ from pathlib import Path
 import pandas as pd
 
 from .model import MODEL_VERSION, RiskModel
-from .sources import RestSource, for_model
+from .sources import RestSource, one_row_per_attempt
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +49,6 @@ class RunResult:
     sent: int = 0
     rejected: list[str] = field(default_factory=list)
     flagged: int = 0
-    not_modelled: int = 0     # granted credential decisions and rows without an access time (see for_model)
     skipped_reason: str | None = None
     scores: list[dict] = field(default_factory=list)
 
@@ -100,11 +99,8 @@ def run(source: RestSource, state_path: Path = DEFAULT_STATE, *, dry_run: bool =
     # answers 400 to a batch with the same (logId, modelVersion) twice, and the job
     # would then fail on the same batch every run, so keep one row per log id.
     window = window.drop_duplicates("event_id", keep="last").reset_index(drop=True)
-    # One row per attempt (a granted credential decision and its door event are one, PR #61),
-    # and only rows whose time is the access time (not server_receipt, PR #50).
-    read = len(window)
-    window = for_model(window)
-    result.not_modelled = read - len(window)
+    # A granted credential decision and the door event it led to are one attempt (PR #61).
+    window = one_row_per_attempt(window)
     result.window_events = len(window)
     if len(window) < MIN_EVENTS:
         result.skipped_reason = f"only {len(window)} events in the last {history_days} days (need {MIN_EVENTS})"
@@ -164,8 +160,7 @@ def main() -> int:
     if r.skipped_reason:
         print(f"skipped: {r.skipped_reason}")
         return 0
-    print(f"{r.window_events} events in window ({r.not_modelled} left out, see for_model), {r.new_events} new, "
-          f"{r.flagged} flagged, "
+    print(f"{r.window_events} events in window, {r.new_events} new, {r.flagged} flagged, "
           f"{'not sent (dry run)' if a.dry_run else f'{r.sent} stored, {len(r.rejected)} rejected'}"
           f" in {time.perf_counter() - t0:.1f} s ({MODEL_VERSION})")
     return 0
