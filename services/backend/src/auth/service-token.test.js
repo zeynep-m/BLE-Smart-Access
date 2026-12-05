@@ -20,6 +20,7 @@ let services;
 let server;
 let baseUrl;
 let seen;
+let tokens;
 
 async function call(method, path, { body, token } = {}) {
   const headers = { "content-type": "application/json" };
@@ -41,6 +42,7 @@ before(async () => {
     keys,
     now: () => clock,
   });
+  tokens = serviceTokens;
   const logs = createAdminRouter({
     authService, serviceTokens, readScope: "logs:read", base: "/api/v1/access-logs", isId: () => true,
     handlers: {
@@ -102,10 +104,27 @@ describe("POST /auth/service-token", () => {
     assert.equal((await call("POST", "/api/v1/auth/service-token", { body: { clientId: "ce-risk" } })).status, 400);
   });
 
-  test("5 wrong secrets lock the client for 15 minutes (429)", async () => {
+  test("5 wrong secrets from one address lock that address for this client for 15 minutes (429)", async () => {
     for (let i = 0; i < 5; i++) assert.equal((await getToken("ce-risk", `wrong-${i}`)).status, 401);
     const locked = await getToken();
     assert.equal(locked.status, 429);
+    assert.equal(locked.body.error.code, "RATE_LIMITED");
+    assert.equal((await getToken("ce-assistant")).status, 200, "other clients from the same address are not locked");
+    clock = new Date(clock.getTime() + 15 * 60 * 1000 + 1000);
+    assert.equal((await getToken()).status, 200, "unlocked after 15 minutes");
+  });
+
+  test("failures from another address do not lock out the real service", async () => {
+    const attacker = { source: "203.0.113.9" };
+    const ce = { source: "10.0.0.5" };
+    for (let i = 0; i < 5; i++) {
+      await assert.rejects(tokens.issue({ clientId: "ce-risk", clientSecret: `wrong-${i}` }, attacker), { status: 401 });
+    }
+    await assert.rejects(tokens.issue({ clientId: "ce-risk", clientSecret: SECRET }, attacker), { status: 429 });
+    const issued = await tokens.issue({ clientId: "ce-risk", clientSecret: SECRET }, ce);
+    assert.equal(issued.scope, "logs:read risk:write");
+    // A success from one address does not clear the lock of another.
+    await assert.rejects(tokens.issue({ clientId: "ce-risk", clientSecret: SECRET }, attacker), { status: 429 });
   });
 });
 
@@ -158,22 +177,29 @@ describe("using a service token", () => {
 
 const dbUrl = process.env.TEST_DATABASE_URL;
 describe("service_clients on PostgreSQL (migration 0007)", { skip: !dbUrl && "TEST_DATABASE_URL is not set" }, () => {
+  // Runs in one transaction that is always rolled back, so a real ce-policy-engine row in the
+  // database (if any) is never deleted or changed.
   test("store reads the row, records the token time, and the table rejects unknown clients", async () => {
     const { default: pg } = await import("pg");
     const pool = new pg.Pool({ connectionString: dbUrl });
+    const db = await pool.connect();
     try {
-      await pool.query("DELETE FROM service_clients WHERE client_id = 'ce-policy-engine'");
-      await pool.query("INSERT INTO service_clients (client_id, secret_hash) VALUES ('ce-policy-engine', $1)", [secretHash]);
-      const store = createPgServiceClientStore(pool);
+      await db.query("BEGIN");
+      await db.query("DELETE FROM service_clients WHERE client_id = 'ce-policy-engine'");
+      await db.query("INSERT INTO service_clients (client_id, secret_hash) VALUES ('ce-policy-engine', $1)", [secretHash]);
+      const store = createPgServiceClientStore(db);
       const row = await store.findServiceClient("ce-policy-engine");
       assert.deepEqual({ ...row, secretHash: !!row.secretHash }, { clientId: "ce-policy-engine", secretHash: true, secretVersion: 1, status: "active" });
       await store.recordServiceToken("ce-policy-engine", new Date("2026-11-26T12:00:00Z"));
-      const { rows } = await pool.query("SELECT last_token_at FROM service_clients WHERE client_id = 'ce-policy-engine'");
+      const { rows } = await db.query("SELECT last_token_at FROM service_clients WHERE client_id = 'ce-policy-engine'");
       assert.equal(rows[0].last_token_at.toISOString(), "2026-11-26T12:00:00.000Z");
       assert.equal(await store.findServiceClient("ce-risk-unknown"), null);
-      await assert.rejects(pool.query("INSERT INTO service_clients (client_id, secret_hash) VALUES ('evil', 'x')"), /check/i);
+      await db.query("SAVEPOINT bad_insert");
+      await assert.rejects(db.query("INSERT INTO service_clients (client_id, secret_hash) VALUES ('evil', 'x')"), /check/i);
+      await db.query("ROLLBACK TO SAVEPOINT bad_insert");
     } finally {
-      await pool.query("DELETE FROM service_clients WHERE client_id = 'ce-policy-engine'");
+      await db.query("ROLLBACK");
+      db.release();
       await pool.end();
     }
   });
