@@ -22,29 +22,35 @@ from ..policy.models import CheckAccessRequest, CheckAccessResponse
 from ..protocol.constants import CREDENTIAL_TTL_S, CREDENTIAL_VERSION
 from ..protocol.keys import KEY_ID, canonical_uuid, derive_door_key
 from ..sync.log_batch import verify_log_batch
-from ..sync.revocation import build_revocation_message
+from ..sync.revocation import build_revocation_message, verify_revocation_request
 
 
 class SignRevocationsRequest(BaseModel):
-    door_id: str
-    version: int = Field(ge=0)                 # door_devices.policy_version
-    user_ids: list[str] = Field(default_factory=list)
-    nonce: str                                 # 32 hex chars the door sent with its fetch (freshness)
+    door_ble_id: int = Field(ge=1, le=0xFFFFFFFF)      # doors.ble_id
+    version: int = Field(ge=0)                         # door_devices.policy_version
+    user_ble_ids: list[int] = Field(default_factory=list)   # users.ble_id of the revoked users
+    nonce: str                                         # 32 hex chars the door sent with its fetch (freshness)
+    config: Optional[dict] = None                      # {"offlineMode": "enabled"|"disabled", "rssiThreshold": -70}
+    request_tag: str                                   # the door's X-CE-Tag on its GET (label ce-revreq/v1, OQ-8)
 
 
 class SignRevocationsResponse(BaseModel):
-    door_id: str
+    door_ble_id: int
     version: int
-    body: str                                  # send to the door byte-for-byte
-    tag: str                                   # send in the X-CE-Tag header
+    body: str                                          # send to the door byte-for-byte
+    tag: str                                           # send in the X-CE-Tag header
 
 
 class VerifyLogBatchRequest(BaseModel):
-    door_id: str
-    device_id: str                             # which door_devices row the upload came from
-    body: str                                  # exact request body the door sent
-    tag: str                                   # the door's X-CE-Tag header
-    received_at: Optional[AwareDatetime] = None   # backend receipt time (with offset); defaults to now
+    door_ble_id: int = Field(ge=1, le=0xFFFFFFFF)
+    device_id: str                                     # door_devices.device_id the upload was authenticated for
+    body: str                                          # exact request body the door sent
+    tag: str                                           # the door's X-CE-Tag header
+    received_at: Optional[AwareDatetime] = None        # backend receipt time (with offset); defaults to now
+
+
+class DoorKeyRequest(BaseModel):
+    door_ble_id: int = Field(ge=1, le=0xFFFFFFFF)
 
 
 def create_app(settings: Settings | None = None, now: Callable[[], datetime] = utc_now,
@@ -74,27 +80,36 @@ def create_app(settings: Settings | None = None, now: Callable[[], datetime] = u
     @app.post("/internal/v1/revocation-lists/sign", response_model=SignRevocationsResponse,
               dependencies=[Depends(require_internal)])
     def sign_revocations(req: SignRevocationsRequest):
+        """Checks that the fetch really comes from the door (request_tag), then signs the list.
+        One call on purpose: the list is never signed for a request that was not verified."""
+        key = derive_door_key(settings.master_key, req.door_ble_id)
+        if not verify_revocation_request(req.door_ble_id, req.nonce, req.request_tag, key):
+            return JSONResponse(status_code=401, content={"ok": False, "error": "BAD_REQUEST_TAG"})
         try:
-            door_id = canonical_uuid(req.door_id)
-            msg = build_revocation_message(door_id, req.version, req.user_ids,
-                                           derive_door_key(settings.master_key, door_id), req.nonce)
+            msg = build_revocation_message(req.door_ble_id, req.version, req.user_ble_ids, key, req.nonce,
+                                           req.config)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return SignRevocationsResponse(door_id=door_id, version=req.version, body=msg.body, tag=msg.tag)
+        return SignRevocationsResponse(door_ble_id=req.door_ble_id, version=req.version, body=msg.body, tag=msg.tag)
 
     @app.post("/internal/v1/log-batches/verify", dependencies=[Depends(require_internal)])
     def verify_logs(req: VerifyLogBatchRequest):
         try:
-            door_id = canonical_uuid(req.door_id)
             device_id = canonical_uuid(req.device_id)
         except ValueError as e:
-            raise HTTPException(status_code=400, detail="door_id and device_id must be UUIDs") from e
-        res = verify_log_batch(req.body, req.tag, derive_door_key(settings.master_key, door_id),
-                               door_id, device_id, req.received_at or now())
+            raise HTTPException(status_code=400, detail="device_id must be a UUID") from e
+        res = verify_log_batch(req.body, req.tag, derive_door_key(settings.master_key, req.door_ble_id),
+                               req.door_ble_id, device_id, req.received_at or now())
         if not res.ok:
             return JSONResponse(status_code=401 if res.reason == "BAD_TAG" else 400,
                                 content={"ok": False, "error": res.reason})
-        return {"ok": True, "ack_up_to": res.ack_up_to, "events": res.events}
+        return {"ok": True, "ack_up_to": res.ack_up_to, "ack_tag": res.ack_tag, "events": res.events}
+
+    @app.post("/internal/v1/doors/key", dependencies=[Depends(require_internal)])
+    def door_key(req: DoorKeyRequest) -> dict:
+        """The 32-byte key to provision into one door (API: POST /doors, `doorKey`). Show it once, never store it."""
+        return {"door_ble_id": req.door_ble_id, "key_id": KEY_ID,
+                "door_key": derive_door_key(settings.master_key, req.door_ble_id).hex()}
 
     return app
 

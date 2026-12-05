@@ -163,9 +163,9 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     const { response, controller } = await open(withToken());
     const events = reader(response);
     await events.next((e) => e.comments.includes("connected"));
-    await insertEvent(doorA, deviceA, 1, { offline: true, rssi: -71 });
+    const eventId = await insertEvent(doorA, deviceA, 1, { offline: true, rssi: -71 });
     const event = await events.next((e) => e.event === "access-log");
-    assert.equal(event.data.id, `door-${bleA}-1`);
+    assert.equal(event.data.id, `evt-${eventId}`);
     assert.equal(event.data.decision, "GRANTED");
     assert.equal(event.data.userName, "Live Member");
     assert.deepEqual([event.data.rssi, event.data.offlineGrant, event.data.reviewStatus, event.data.riskScore],
@@ -184,10 +184,10 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     await pool.query(
       `INSERT INTO risk_scores (risk_score_id, event_id, log_id, model_version, score, label, top_factors, scored_at,
          scored_by_client) VALUES (gen_random_uuid(), $1, $2, 'iforest-3', 0.87, 'anomalous', '[]', now(), 'ce-risk')`,
-      [eventA, `door-${bleA}-2`],
+      [eventA, `evt-${eventA}`],
     );
     assert.equal((await all.next((e) => e.event === "access-log" && e.data.seq === 2)).data.reasonCode, "TOO_FAR");
-    assert.deepEqual((await all.next((e) => e.event === "risk-update")).data, { logId: `door-${bleA}-2`, riskScore: 0.87 });
+    assert.deepEqual((await all.next((e) => e.event === "risk-update")).data, { logId: `evt-${eventA}`, riskScore: 0.87 });
     const b = await onlyB.next((e) => e.event === "access-log");
     assert.equal(b.data.doorId, doorB);
     await new Promise((r) => setTimeout(r, 300));

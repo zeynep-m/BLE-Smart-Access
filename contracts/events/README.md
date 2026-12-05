@@ -1,20 +1,20 @@
 # Event contract
 
-Status: **proposed by CE** for the door-side access events. Needs review from SW (owner of `access_events`) and EEE.
+Status: **CE implementation of the contract's `LogBatch` / `AccessLog`**. Fields the contract lacks are marked *proposed* ([ce-contract-proposals](../../docs/architecture/ce-contract-proposals.md)).
 
-## Door record (in flash and in log batches)
+## Door record (flash and log batches)
 
 | Field | Type | Meaning |
 |---|---|---|
 | `seq` | int ≥ 1 | per-device sequence, never reused |
-| `boot_id` | int | increments at every boot |
-| `uptime_ms` | int | milliseconds since that boot |
-| `event` | `granted` \| `denied` | |
+| `bootId` | int | increments at every boot |
+| `uptimeMs` | int | milliseconds since that boot |
+| `event` | `GRANTED` \| `DENIED` | |
 | `reason` | string | door reason name (`OK`, `TOO_FAR`, ... see [credentials](../credentials/README.md)) |
-| `user_id` | UUID \| null | only set after the signature verified; never an unauthenticated value |
-| `credential_id` | UUID \| null | same rule |
+| `userId` | u32 bleId \| null | only set after the signature verified |
+| `credentialId` | 32 hex \| null | same rule |
 | `rssi` | number \| null | dBm measured by the door |
-| `offline` | bool | door was offline when it decided: mandatory review |
+| `offline` | bool (*proposed*) | door was offline when it decided: mandatory review if GRANTED |
 
 ## Row produced for `access_events`
 
@@ -22,27 +22,24 @@ Status: **proposed by CE** for the door-side access events. Needs review from SW
 
 | Column | Source |
 |---|---|
-| `event_id` | `uuid5(6f0f5c1e-2b7a-4c55-9a43-0c3e5d1b7a10, "<device_id>:<seq>")`: the same record always gets the same id, so retries are idempotent |
-| `door_id`, `device_id` | from the backend's route and `door_devices` |
+| `event_id` | `uuid5(6f0f5c1e-2b7a-4c55-9a43-0c3e5d1b7a10, "<device_id>:<seq>")`: retries are idempotent |
+| `door_ble_id`, `device_id` | from the route and `door_devices` |
 | `device_sequence` | `seq` |
-| `user_id` | `user_id` |
-| `credential_ref` | `credential_id` |
-| `decision` | `event` (`granted` / `denied`, matching the CHECK constraint) |
+| `user_ble_id` | `userId` (backend maps it to `users.user_id`) |
+| `credential_ref` | `credentialId` as a UUID |
+| `decision` | `event`, lower-cased for the CHECK constraint |
 | `reason_code` | `reason` |
-| `occurred_at_device` | reconstructed time, see [offline-sync](../offline-sync/README.md#time) |
-| `time_source` *(new)* | `device_uptime` or `server_receipt` |
-| `rssi_dbm` *(new)* | `rssi` |
-| `offline_review_required` *(new)* | `offline` |
-| `device_boot_id` *(new)* | `boot_id` |
+| `occurred_at_device`, `time_source` | reconstructed time, see [offline-sync](../offline-sync/README.md#time) |
+| `rssi_dbm` | `rssi` |
+| `offline_review_required` | `offline` AND GRANTED |
+| `device_boot_id` | `bootId` |
 
-Columns marked *new* are requested in [ce-schema-requests](../../docs/architecture/ce-schema-requests.md). Until they exist the backend can ignore them, but the dashboard then cannot show which events need review.
-
-When a `granted` event references a credential in `credential_issuances`, the backend may set that row to `consumed` with `consumed_at = occurred_at_device`.
+Columns beyond migrations 0001–0003 are listed in [ce-schema-requests](../../docs/architecture/ce-schema-requests.md). The API shows these rows as `AccessLog` (`source: "device"`, `occurredAt` null when the time cannot be placed).
 
 ## Credential-request decisions
 
-Every policy decision (ALLOW and DENY) should be recorded by the backend, because the risk model and the dashboard need the denials too, and `credential_issuances` only holds ALLOWs. Proposed table `access_decisions` in the schema requests.
+Every policy decision (GRANTED and DENIED) should be recorded by the backend (`source: "issuance"`), because the risk model needs the denials too and `credential_issuances` only holds grants.
 
 ## Use by the risk model
 
-`services/analytics-assistant` reads these rows through the backend API (never PostgreSQL directly) and maps them with `ce_analytics.sources.from_access_events`.
+`services/analytics-assistant` reads `AccessLog` objects through `GET /api/v1/access-logs` (never PostgreSQL) and maps them with `ce_analytics.sources.from_access_logs`.
