@@ -56,39 +56,34 @@ export function createUserService({ store, now = () => new Date() }) {
 
     async update(id, body, actor) {
       const changes = validateUserUpdate(body);
-      const current = await mustFind(id);
-      const next = {
-        displayName: changes.fullName ?? current.displayName,
-        role: changes.role ? dbRole(changes.role) : current.role,
-        status: changes.status ?? current.status,
-      };
-      if (id === actor.id && (next.role !== "admin" || next.status !== "active")) {
+      if (id === actor.id && (changes.role === "user" || changes.status === "disabled")) {
         throw conflict("You cannot remove your own admin access");
       }
-      // Role or status changes end the user's sessions and old tokens (SW-T6 `ver` claim).
-      const revokeAccess = next.role !== current.role || next.status !== current.status;
-      const updated = await store.updateUser(id, next, {
+      const updated = await store.updateUser(id, {
+        ...(changes.fullName !== undefined && { displayName: changes.fullName }),
+        ...(changes.role !== undefined && { role: dbRole(changes.role) }),
+        ...(changes.status !== undefined && { status: changes.status }),
+      }, {
         at: now(),
-        revokeAccess,
         actorUserId: actor.id,
         action: "user.update",
         details: changes,
       });
+      if (!updated) throw notFound("User not found");
       return toApiUser(updated);
     },
 
     // DELETE /users/{id}: soft delete = disabled.
     async deactivate(id, actor) {
-      const current = await mustFind(id);
       if (id === actor.id) throw conflict("You cannot deactivate yourself");
-      if (current.status === "disabled") return;
-      await store.updateUser(id, { displayName: current.displayName, role: current.role, status: "disabled" }, {
+      const updated = await store.updateUser(id, { status: "disabled" }, {
         at: now(),
-        revokeAccess: true,
+        skipIfUnchanged: true,
         actorUserId: actor.id,
         action: "user.deactivate",
         details: {},
       });
+      if (!updated) throw notFound("User not found");
     },
   };
 }
