@@ -4,9 +4,18 @@ import { validationFailed } from "../auth/errors.js";
 export const isUuid = (value) =>
   typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
-export const isTimestamp = (value) =>
-  typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value) &&
-  !Number.isNaN(Date.parse(value));
+// RFC 3339 date-time that PostgreSQL accepts as timestamptz. Date.parse alone is not enough: it takes
+// 2026-02-30 or 24:00, which PostgreSQL rejects with a database error (review of PR #50).
+const TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+export function isTimestamp(value) {
+  const m = typeof value === "string" ? TIMESTAMP.exec(value) : null;
+  if (!m) return false;
+  const [year, month, day, hour, minute, second = 0, , offHour = 0, offMinute = 0] =
+    [m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9]].map((part, i) => (i === 6 || part === undefined ? part : Number(part)));
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth && hour <= 23 && minute <= 59 &&
+    second <= 59 && offHour <= 15 && offMinute <= 59;
+}
 
 // Opaque keyset cursor: { t: sort timestamp, i: tie-breaker id }.
 // PostgreSQL keeps microseconds but a JavaScript Date only milliseconds, so the cursor carries the sort time as
@@ -23,7 +32,8 @@ export const encodeCursor = (time, id) => {
 export function decodeCursor(text) {
   try {
     const { t, i } = JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
-    if (typeof t !== "string" || !isTimestamp(t) || typeof i !== "string" || i.length > 100) return null;
+    // Every list keyed this way uses a UUID tie-breaker; anything else would fail in the ::uuid cast.
+    if (!isTimestamp(t) || !isUuid(i)) return null;
     return { time: t, id: i };
   } catch {
     return null;
