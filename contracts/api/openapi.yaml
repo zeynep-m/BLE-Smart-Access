@@ -52,6 +52,8 @@ info:
     - `Door.offlineMode` (`doors.offline_mode`) is the single source of the per-door offline policy;
       CE's `allow` / `deny` = API `enabled` / `disabled`.
     - `503 ServiceUnavailable` when the CE security service is unreachable (the door retries).
+    - Review of PR #38: revocation lists cover the last 10 minutes (not 24 hours), leave out re-granted active
+      users, and are never cut: more than 256 users is `503 REVOCATION_LIST_TOO_LARGE`.
     - Review of PR #36: door event log ids are `evt-<eventId>` (the `access_events.event_id` UUID, CE's
       uuid5("<device_id>:<seq>")) instead of `door-<bleDoorId>-<seq>`, which repeats after a device
       replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
@@ -1051,11 +1053,16 @@ paths:
       description: |
         Pulled by the door at least every minute (a door counts as offline after 10 minutes without an accepted
         list). The backend picks the users with a grant on this door who were disabled, or whose grant on this
-        door was revoked, in the last 24 hours (at most 256, as user `bleId`s), and asks the CE service to sign
+        door was revoked, in the last 10 minutes (as user `bleId`s), and asks the CE service to sign
         them with `version = door_devices.policy_version`, the door's nonce and the door settings
         (`doors.offline_mode`, `doors.rssi_threshold`). The body is returned byte for byte.
         The door verifies `X-CE-Tag` before parsing and rejects another door's list, a different nonce and any
         version lower than the one it holds (contracts/offline-sync).
+
+        The window is short because a credential works for at most 60 s and revoked users get no new ones.
+        A user who is active again and holds a grant on this door that is valid now is left out (re-grant).
+        The list is never cut: with more than 256 users the backend answers 503 `REVOCATION_LIST_TOO_LARGE`
+        and signs nothing; the door keeps its old list and counts as offline after 10 minutes without a new one.
 
         Request authentication (OQ-8): the door sends `X-CE-Tag = hex(HMAC-SHA256(door_key,
         "ce-revreq/v1\n" + bleDoorId + "\n" + nonce))`. The backend passes it to the CE service with the sign call;
@@ -1434,6 +1441,7 @@ components:
                 - RATE_LIMITED
                 - DEVICE_AUTH_FAILED
                 - UPSTREAM_UNAVAILABLE
+                - REVOCATION_LIST_TOO_LARGE
                 - INTERNAL_ERROR
             message: { type: string }
             details:
