@@ -71,7 +71,7 @@ cp .env.example .env
 docker compose up -d db
 ```
 
-The root Compose file starts PostgreSQL, applies [services/backend/migrations/0001_initial_schema.sql](services/backend/migrations/0001_initial_schema.sql), and then loads the synthetic [database/seed.sql](database/seed.sql). The canonical ERD and data-handling policy are in [docs/architecture/data-model.md](docs/architecture/data-model.md). The `.env.example` values are for throwaway local development only. Never commit `.env` or use these values for shared or deployed databases.
+On an empty volume, the root Compose file starts PostgreSQL, applies every migration in [services/backend/migrations](services/backend/migrations) in number order, and then loads the synthetic [database/seed.sql](database/seed.sql). A pull request that adds a migration must also mount it in `docker-compose.yml` before the seed; `services/backend/src/compose-init.test.js` fails otherwise. PostgreSQL runs these files only when the volume is created, so after pulling a new migration, reset the local database with the commands below. The canonical ERD and data-handling policy are in [docs/architecture/data-model.md](docs/architecture/data-model.md). The `.env.example` values are for throwaway local development only. Never commit `.env` or use these values for shared or deployed databases.
 
 To reset only this disposable local database and reapply the migration and seed data:
 
