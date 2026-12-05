@@ -12,15 +12,16 @@ Isolation Forest scoring and restricted query assistant. **Advisory only**: noth
 | `ce_analytics/score_job.py` | scheduled job: new access logs → scores → `POST /api/v1/risk/scores` ([contract](../../contracts/api/ce-analytics-internal.md)) | ML task 16, SW-T33 |
 | `ce_analytics/sensitivity.py` | alarm budget, days to notice, training period, no RSSI, ablation, compared at equal false-positive rates ([results](../../docs/architecture/ce-ml-sensitivity.md)) | ML task 18 |
 | `ce_analytics/real_logs.py` | data check and evaluation of an `AccessLog` export (JSON or CSV, optional `label`/`scenario`) | ML task 17 |
-| `ce_analytics/assistant/` | permission-checked read-only functions, router, grounding check | CE-T15 |
-| `ce_analytics/api.py` | `POST /internal/v1/risk/score`, `POST /internal/v1/assistant/ask` | CE-T15, CE-T19 |
+| `ce_analytics/assistant/` | permission-checked read-only functions (12 question types), keyword router, Gemini router, grounding check | CE-T14, CE-T15, CE-T19 |
+| `ce_analytics/api.py` | `POST /internal/v1/risk/score`, `POST /internal/v1/assistant/ask` | CE-T14, CE-T15, CE-T19 |
+| `scripts/` | live checks against the real Gemini API or the local test database; not part of pytest ([README](scripts/README.md)) | CE-T15, CE-T19 |
 
 ## Setup, test, evaluate
 
 ```sh
 cd services/analytics-assistant
 pip install -r requirements.txt
-python -m pytest                       # 33 tests
+python -m pytest                       # offline: never calls Gemini
 python -m ce_analytics.generate_logs   # writes data/access_logs.csv (git-ignored)
 python -m ce_analytics.evaluate
 python -m ce_analytics.real_logs export.json      # check + evaluate an AccessLog export
@@ -32,4 +33,19 @@ Environment for a shared instance: `CE_INTERNAL_TOKEN`, and to pull events from 
 
 **Read the evaluation numbers carefully.** Data is synthetic. Part 1 (report targets, about 20 anomalies, a small test set): about 90 % detection and 5 % false positives. Part 2 (slow and stealthy campaigns, 100 campaigns on ten held-out seeds): 81 % of campaigns noticed at 3.3 % false positives; account sharing and time drift are the hardest (50 % and 60 %). Details and the before/after table: [ce-slow-attack-scenarios](../../docs/architecture/ce-slow-attack-scenarios.md). Real logs will behave differently.
 
-The router in `assistant/assistant.py` is an offline keyword stand-in; the LLM router (Google AI Studio, CE-T15) plugs in behind the same `route()` interface. Identifiers in questions are UUIDs. Not done: the LLM router and per-role evaluation (needs a role definition in the schema). Writing scores back to the backend is implemented in `score_job.py` and waits for the backend route (SW-T33).
+Writing scores back to the backend is implemented in `score_job.py` and waits for the backend route (SW-T33).
+
+## Assistant
+
+`POST /internal/v1/assistant/ask` answers a question by running one of the permission-checked, read-only functions in `ce_analytics/assistant/functions.py` (CE-T19). The backend proxy sends the caller as `user: {id, role}` (`role` is `admin` or `security`, anything else is 422), and `data` in the response is always a list of rows, so the dashboard can render it as a table; totals stay in `answer`.
+
+- for `admin` and `security`: `count_events`, `denial_reasons`, `top_risky_events`, `busiest_doors`, `busiest_hours`, `door_denial_rates`, `daily_access_trends`, `after_hours_access`
+- admin only (personal data): `user_activity`, `user_access_summary`, `repeated_denials`, `suspicious_access_patterns`
+
+Every number in the answer is checked against the function result (`grounded`). `after_hours_access` converts UTC log times to Europe/Istanbul before comparing with working hours (09:00-18:00 local by default); `busiest_hours` reports `hour_utc`.
+
+Routers (CE-T14): the default is the offline `KeywordRouter` in `assistant/assistant.py`, so tests never call an external API. With `CE_ASSISTANT_ROUTER=gemini` and `GEMINI_API_KEY` set, `GeminiRouter` (Google AI Studio function calling; model from `GEMINI_MODEL`, default `gemini-3.1-flash-lite`) is used behind the same `route()` interface. If Gemini is unreachable or times out, the endpoint returns 503 without exposing the error text.
+
+Prompt injection and hallucination (CE-T15): Gemini can only call functions allowed for the role; unknown function names, unknown parameters, wrong types, more than one call and out-of-range values are rejected, and API errors or timeouts are reported as unavailable, never as a refusal. Offline tests: `tests/test_task15_security.py`, `tests/test_task15_gemini_offline.py` (mocked Gemini), `tests/test_question_types.py`. Live checks: `scripts/test_task15_gemini_security.py`, `scripts/test_task19_gemini.py`.
+
+Identifiers in questions are UUIDs. Not done: per-role evaluation (needs a role definition in the schema).
