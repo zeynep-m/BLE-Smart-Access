@@ -1,16 +1,40 @@
 import { useState } from "react";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { useAuth } from "../auth/AuthProvider";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Settings">;
 
 export function SettingsScreen({ navigation }: Props) {
+  const { user, signOut } = useAuth();
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
   const [reduceMotion, setReduceMotion] = useState(false);
   const [openNearby, setOpenNearby] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+
+  const displayName = user?.fullName.trim() || user?.email || "Account";
+  const initials = displayName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    setLogoutError(null);
+    try {
+      await signOut();
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : "Unable to log out. Please try again.");
+    } finally {
+      setIsLoggingOut(false);
+    }
+  };
 
   return (
     <ScrollView
@@ -25,12 +49,12 @@ export function SettingsScreen({ navigation }: Props) {
 
       <View style={styles.profileCard}>
         <View style={styles.avatar}>
-          <Text style={styles.avatarText}>MA</Text>
+          <Text style={styles.avatarText}>{initials}</Text>
         </View>
         <View style={styles.profileText}>
-          <Text style={styles.profileName}>Mina Aydın</Text>
-          <Text style={styles.profileMeta}>U-1042 · Member</Text>
-          <Text style={styles.profileEmail}>mina@example.com</Text>
+          <Text style={styles.profileName}>{displayName}</Text>
+          <Text style={styles.profileMeta}>{user?.role === "admin" ? "Administrator" : "Member"}</Text>
+          <Text style={styles.profileEmail}>{user?.email}</Text>
         </View>
       </View>
 
@@ -121,8 +145,15 @@ export function SettingsScreen({ navigation }: Props) {
         <Text style={styles.helpButtonText}>Contact administrator</Text>
       </Pressable>
 
-      <Pressable style={styles.logoutButton}>
-        <Text style={styles.logoutText}>Log out</Text>
+      {logoutError && <Text style={styles.logoutError}>{logoutError}</Text>}
+      <Pressable
+        style={[styles.logoutButton, isLoggingOut && styles.logoutButtonDisabled]}
+        onPress={handleLogout}
+        disabled={isLoggingOut}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: isLoggingOut }}
+      >
+        <Text style={styles.logoutText}>{isLoggingOut ? "Signing out..." : "Log out"}</Text>
       </Pressable>
 
       <Text style={styles.version}>BLE Smart Access · 0.1.0</Text>
@@ -278,6 +309,14 @@ const styles = StyleSheet.create({
     color: "#fecaca",
     fontSize: 15,
     fontWeight: "800",
+  },
+  logoutButtonDisabled: {
+    opacity: 0.7,
+  },
+  logoutError: {
+    color: "#FCA5A5",
+    fontSize: 13,
+    marginBottom: 10,
   },
   version: {
     color: "#9CA3AF",

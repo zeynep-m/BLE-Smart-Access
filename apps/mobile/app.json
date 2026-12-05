@@ -3,10 +3,38 @@
     "name": "BLE Smart Access",
     "slug": "ble-smart-access",
     "version": "0.1.0",
+    "icon": "./assets/app-icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": false
-    }
+      "supportsTablet": false,
+      "bundleIdentifier": "com.anonymous.ble-smart-access",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "171cfce7-3791-41db-9d06-b4e290dafb7b"
+      }
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0E0B16",
+          "image": "./assets/logo.png",
+          "imageWidth": 200,
+          "resizeMode": "contain"
+        }
+      ],
+      [
+        "react-native-ble-plx",
+        {
+          "bluetoothAlwaysPermission": "BLE Smart Access uses Bluetooth to find and securely communicate with your assigned doors."
+        }
+      ]
+    ]
   }
 }

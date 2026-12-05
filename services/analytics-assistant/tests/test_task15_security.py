@@ -67,7 +67,7 @@ def test_missing_internal_token():
 
     response = client.post(
         "/internal/v1/assistant/ask",
-        json={"question": "Show busiest doors", "role": "admin"},
+        json={"question": "Show busiest doors", "user": {"id": "test-user", "role": "admin"}},
     )
 
     assert response.status_code == 401
@@ -80,7 +80,7 @@ def test_wrong_internal_token():
     response = client.post(
         "/internal/v1/assistant/ask",
         headers={"X-Internal-Token": "wrong-secret"},
-        json={"question": "Show busiest doors", "role": "admin"},
+        json={"question": "Show busiest doors", "user": {"id": "test-user", "role": "admin"}},
     )
 
     assert response.status_code == 401
@@ -93,7 +93,7 @@ def test_invalid_role_rejected():
     response = client.post(
         "/internal/v1/assistant/ask",
         headers={"X-Internal-Token": "test-secret"},
-        json={"question": "Show busiest doors", "role": "viewer"},
+        json={"question": "Show busiest doors", "user": {"id": "test-user", "role": "viewer"}},
     )
 
     assert response.status_code == 422

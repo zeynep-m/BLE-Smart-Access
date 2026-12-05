@@ -1,7 +1,11 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import jwt from "jsonwebtoken";
+import { createAuth } from "./auth/index.js";
+import { createPgAuthStore } from "./auth/pg-store.js";
+import { createPgUserStore } from "./users/pg-store.js";
+import { createUserRoutes } from "./users/routes.js";
+import { createUserService } from "./users/service.js";
 import {
   decodeCursor,
   listNotifications,
@@ -11,13 +15,19 @@ import {
 
 const port = Number(process.env.PORT ?? 3000);
 const apiPrefix = "/api/v1";
-const jwtSecret = process.env.JWT_SECRET;
 const pool = new Pool({
   host: process.env.POSTGRES_HOST,
   port: process.env.POSTGRES_PORT ? Number(process.env.POSTGRES_PORT) : undefined,
   database: process.env.POSTGRES_DB,
   user: process.env.POSTGRES_USER,
   password: process.env.POSTGRES_PASSWORD,
+});
+// SW-T11: login/refresh/logout/me + RS256 access tokens (SW-T6). Uses the same pool.
+const { authService, handleAuthRoute } = createAuth({ store: createPgAuthStore(pool) });
+// SW-T10: admin user management.
+const handleUserRoute = createUserRoutes({
+  authService,
+  userService: createUserService({ store: createPgUserStore(pool) }),
 });
 
 function writeJson(response, status, body, requestId) {
@@ -38,19 +48,18 @@ function requestId(request) {
   return request.headers["x-request-id"]?.toString() || randomUUID();
 }
 
-function authenticate(request) {
-  if (!jwtSecret) return { error: ["INTERNAL_ERROR", "JWT_SECRET is not configured"] };
+// Checks the RS256 access token from POST /auth/login (SW-T6 section 2).
+async function authenticate(request) {
   const value = request.headers.authorization;
   if (!value?.startsWith("Bearer ")) return { error: ["TOKEN_INVALID", "Bearer token required"] };
   try {
-    const claims = jwt.verify(value.slice(7), jwtSecret);
-    if (typeof claims !== "object" || typeof claims.sub !== "string" || !isUuid(claims.sub)) {
-      return { error: ["TOKEN_INVALID", "Token subject is required"] };
-    }
-    return { userId: claims.sub };
+    const { claims } = await authService.authenticate(value.slice(7));
+    return { userId: claims.sub, claims };
   } catch (error) {
-    const code = error.name === "TokenExpiredError" ? "TOKEN_EXPIRED" : "TOKEN_INVALID";
-    return { error: [code, "Token is not valid"] };
+    if (error.code === "TOKEN_EXPIRED" || error.code === "TOKEN_INVALID") {
+      return { error: [error.code, "Token is not valid"] };
+    }
+    throw error;
   }
 }
 
@@ -83,16 +92,19 @@ async function handleRequest(request, response) {
     writeJson(response, 200, { status: "ok" }, id);
     return;
   }
+  // Login, refresh, JWKS: these routes do not need a token, so they run before authenticate().
+  if (await handleAuthRoute(request, response)) return;
+  if (await handleUserRoute(request, response)) return;
   if (!url.pathname.startsWith(apiPrefix)) {
     errorResponse(response, 404, "NOT_FOUND", "Route not found", id);
     return;
   }
-  const auth = authenticate(request);
-  if (auth.error) {
-    errorResponse(response, auth.error[0] === "INTERNAL_ERROR" ? 500 : 401, auth.error[0], auth.error[1], id);
-    return;
-  }
   try {
+    const auth = await authenticate(request);
+    if (auth.error) {
+      errorResponse(response, 401, auth.error[0], auth.error[1], id);
+      return;
+    }
     if (request.method === "GET" && url.pathname === `${apiPrefix}/me/notifications`) {
       const limit = parseLimit(url.searchParams.get("limit"));
       const cursor = decodeCursor(url.searchParams.get("cursor"));
