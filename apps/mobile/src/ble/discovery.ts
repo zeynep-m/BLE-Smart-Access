@@ -106,11 +106,11 @@ export function createDiscoveryController<Device>(deps: DiscoveryDependencies<De
   };
 
   const pause = () => {
-    if (disposed) return;
+    if (disposed) return Promise.resolve(false);
     generation++;
     clearTimer();
     publish({ status: "idle", doors: [], error: null });
-    void enqueue(stop);
+    return enqueue(stop).then(() => stopScan === null);
   };
 
   const dispose = () => {

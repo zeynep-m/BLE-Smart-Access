@@ -8,7 +8,7 @@
     "ios": "expo run:ios",
     "typecheck": "tsc --noEmit",
     "test:auth": "node --test src/auth/session.test.cjs",
-    "test:ble": "node --test src/ble/discovery.test.cjs src/ble/adapters.test.cjs"
+    "test:ble": "node --test src/ble/discovery.test.cjs src/ble/adapters.test.cjs src/ble/doorConnection.test.cjs"
   },
   "dependencies": {
     "@react-navigation/native": "^7.1.17",
