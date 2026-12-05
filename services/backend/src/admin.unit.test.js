@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { toApiLog, isLogId } from "./access-logs/access-logs.js";
 import { toApiDoor, validateDoorCreate, validateDoorUpdate } from "./doors/doors.js";
-import { decodeCursor, encodeCursor, readQuery } from "./lib/query.js";
+import { decodeCursor, encodeCursor, isTimestamp, readQuery } from "./lib/query.js";
+import { decodeCursor as decodeUserCursor } from "./users/validate.js";
 import { fromScheduleRule, toApiPermission, toScheduleRule, validatePermissionCreate, validatePermissionUpdate } from "./permissions/permissions.js";
 
 const fields = (fn) => {
@@ -135,6 +136,22 @@ describe("list queries", () => {
     assert.equal(decodeCursor("not-base64-json"), null);
     const forged = Buffer.from(JSON.stringify({ t: "yesterday", i: DOOR })).toString("base64url");
     assert.equal(decodeCursor(forged), null);
+  });
+
+  test("cursors and timestamps that would fail in PostgreSQL are rejected before the query (review of #50)", () => {
+    const forge = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    assert.equal(decodeCursor(forge({ t: "2026-11-21T10:00:00Z", i: "-".repeat(36) })), null);
+    assert.equal(decodeCursor(forge({ t: "2026-11-21T10:00:00Z", i: "not-a-uuid" })), null);
+    assert.equal(decodeCursor(forge({ t: "2026-02-30T10:00:00Z", i: DOOR })), null);
+    assert.equal(decodeUserCursor(forge({ c: "1", i: DOOR })), null, "Date.parse('1') is valid, PostgreSQL is not");
+    assert.equal(decodeUserCursor(forge({ c: "2026-02-30T10:00:00.000Z", i: DOOR })), null);
+    for (const ok of ["2026-11-21T10:00Z", "2024-02-29T23:59:59.123456Z", "2026-11-21T10:00:00+03:00", "2026-12-31T00:00:00-11:30"]) {
+      assert.ok(isTimestamp(ok), ok);
+    }
+    for (const bad of ["2026-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "2026-13-01T00:00:00Z", "2026-11-21T24:00:00Z",
+      "2026-11-21T23:60:00Z", "2026-11-21T23:59:60Z", "0000-01-01T00:00:00Z", "2026-11-21T10:00:00+16:00", "2026-11-21", 20261121]) {
+      assert.equal(isTimestamp(bad), false, String(bad));
+    }
   });
 });
 
