@@ -62,6 +62,9 @@ info:
       replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
     - Review of PR #36: `Schedule` is stored exactly as sent and read by the CE policy engine in this shape;
       `endTime` before `startTime` is an overnight window, `startTime` equal to `endTime` is rejected.
+    - Review of PR #52: the live log stream checks the token before every event (and every 10 s), ends with
+      `session-ended` on expiry or revoked access, sends `resync` and closes when the database listener drops
+      (503 until it is back), and documents how the dashboard reconnects with a fresh token.
     - Review of PR #50: `POST /risk/scores` never lets an older score replace a newer one for the same
       (`logId`, `modelVersion`): a record whose `scoredAt` is before the stored one is rejected as `STALE_SCORE`
       (the same `scoredAt` again is an idempotent retry). Cursors and date-time filters that are not valid
@@ -984,10 +987,23 @@ paths:
       tags: [Logs]
       summary: Live log monitoring (admin, Server-Sent Events)
       description: |
-        SSE stream for the dashboard live view (SW-T30, SW-T32). Each event is
-        `event: access-log` with `data:` an `AccessLog` JSON object, or `event: risk-update`
-        with `{ logId, riskScore }`. Browsers cannot set headers on EventSource, so the JWT
-        may be passed as `access_token` query parameter on this endpoint only.
+        SSE stream for the dashboard live view (SW-T30, SW-T32). Browsers cannot set headers on EventSource,
+        so the JWT may be passed as `access_token` query parameter on this endpoint only. Events:
+        - `ready` `{ connectedAt }`: the stream is live from this time on.
+        - `access-log`: an `AccessLog` JSON object. `risk-update`: `{ logId, riskScore }`.
+        - `resync` `{ reason: "LISTENER_LOST" }`: the backend lost its database listener, so events may have
+          been missed. The stream then closes.
+        - `session-ended` `{ reason: "TOKEN_EXPIRED" | "ACCESS_REVOKED" }`: the token expired, or the admin was
+          disabled, demoted or had access revoked. The token is checked again before every event and at least
+          every 10 s, so no log is sent after that. The stream then closes.
+
+        Dashboard reconnect (EventSource alone would retry with the same, expired URL and get 401):
+        1. On `session-ended`, `resync` or `error`: call `eventSource.close()`.
+        2. Get a fresh access token with `POST /auth/refresh` (the dashboard refresh cookie). If that fails
+           (`ACCESS_REVOKED`, signed out), show the sign-in page instead of reconnecting.
+        3. Open a new EventSource with the new token; on 503 (listener still down) wait `Retry-After` seconds.
+        4. After `ready`, reload `GET /access-logs?from=<time of the last log shown>` and merge by `id`, so logs
+           from the gap are not lost and duplicates are dropped.
       parameters:
         - name: access_token
           in: query
@@ -1003,6 +1019,8 @@ paths:
               schema: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /access-logs/{logId}:
     parameters:
