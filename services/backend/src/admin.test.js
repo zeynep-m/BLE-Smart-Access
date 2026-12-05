@@ -134,6 +134,26 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       assert.equal((await call("GET", "/api/v1/doors?online=maybe")).status, 400);
     });
 
+    test("forged cursors and impossible dates are 400, never a database error (review of #36)", async () => {
+      const forge = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+      const cursors = [
+        forge({ t: "2026-11-21T10:00:00.000000Z", i: "-".repeat(36) }), // passed the old UUID-looking check
+        forge({ t: "2026-11-21T10:00:00.000000Z", i: "not-a-uuid" }),
+        forge({ t: "2026-02-30T10:00:00Z", i: randomUUID() }), // Date.parse accepts it, PostgreSQL does not
+        forge({ t: "2026-11-21T24:00:00Z", i: randomUUID() }),
+      ];
+      for (const path of ["/api/v1/doors", "/api/v1/permissions", "/api/v1/access-logs"]) {
+        for (const cursor of cursors) {
+          const res = await call("GET", `${path}?cursor=${cursor}`);
+          assert.equal(res.status, 400, `${path} ${Buffer.from(cursor, "base64url")}`);
+          assert.equal(res.body.error.details[0].field, "cursor");
+        }
+      }
+      for (const date of ["2026-02-30T00:00:00Z", "2026-04-31T00:00:00Z", "2026-11-21T24:00:00Z", "0000-01-01T00:00:00Z"]) {
+        assert.equal((await call("GET", `/api/v1/access-logs?from=${date}`)).status, 400, date);
+      }
+    });
+
     test("a recent device sync makes the door online", async () => {
       await pool.query(
         "UPDATE door_devices SET last_sync_at = now(), firmware_version = '1.2.3' WHERE door_id = $1", [door.id]);
