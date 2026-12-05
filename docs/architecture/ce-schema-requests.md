@@ -50,5 +50,5 @@ Optional: `users.emergency_revoked BOOLEAN NOT NULL DEFAULT FALSE` if administra
 - Door log records identify users by `ble_id`; the backend maps them to `users.user_id` (log-batch rows carry `user_ble_id`).
 - `credential_issuances.challenge_digest BYTEA`: the CE service returns hex; store with `decode(challenge_digest, 'hex')`.
 - `credential_issuances.credential_status = 'consumed'`: the backend learns consumption from the door's log upload (granted event with `credential_ref`), so it is set after the fact.
-- `access_grants.revoked_at` and `users.updated_at` are what the backend uses to keep revocation lists to the last 24 hours; `updated_at` must change when `account_status` changes.
+- `access_grants.revoked_at` and `users.updated_at` are what the backend uses to keep revocation lists to the last 10 minutes; `updated_at` must change when `account_status` changes.
 - A re-flashed door restarts its sequence numbers: register it as a new `door_devices` row (see `contracts/offline-sync`).
