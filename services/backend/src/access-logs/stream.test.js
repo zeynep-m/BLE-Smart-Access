@@ -31,6 +31,7 @@ function reader(response) {
         for (const line of block.split("\n")) {
           if (line.startsWith(":")) event.comments.push(line.slice(1).trim());
           else if (line.startsWith("event: ")) event.event = line.slice(7);
+          else if (line.startsWith("id: ")) event.id = line.slice(4);
           else if (line.startsWith("data: ")) event.data = JSON.parse(line.slice(6));
         }
         events.push(event);
@@ -74,7 +75,8 @@ describe("live log stream: listener outages (no database)", () => {
     };
     const user = { id: randomUUID() };
     const authService = { authenticate: async () => ({ user, claims: { client: "dashboard", role: "admin", exp: Math.floor(Date.now() / 1000) + 900 } }) };
-    const stream = createLogStream({ pool: null, authService, listen, heartbeatMs: 60_000 });
+    const pool = { query: async (sql) => ({ rows: sql.includes("max(change_id)") ? [{ last: "7" }] : [] }) };
+    const stream = createLogStream({ pool, authService, listen, heartbeatMs: 60_000 });
     const server = createServer(async (request, response) => {
       if (!(await stream.handleStreamRoute(request, response))) response.writeHead(404).end();
     });
@@ -84,7 +86,9 @@ describe("live log stream: listener outages (no database)", () => {
       const first = await fetch(at);
       assert.equal(first.status, 200);
       const events = reader(first);
-      assert.ok((await events.next((e) => e.event === "ready")).data.connectedAt);
+      const ready = (await events.next((e) => e.event === "ready")).data;
+      assert.ok(ready.connectedAt);
+      assert.equal(ready.lastChangeId, "7");
       hooks.onLost();
       assert.deepEqual((await events.next((e) => e.event === "resync")).data, { reason: "LISTENER_LOST" });
       const deadline = Date.now() + 2000;
@@ -103,6 +107,56 @@ describe("live log stream: listener outages (no database)", () => {
       server.close();
     }
   });
+  test("an event that cannot be loaded is not dropped silently: every stream gets resync (second review of #52)", async () => {
+    const hooks = {};
+    const listen = async (onPayload, { onReady }) => {
+      Object.assign(hooks, { onPayload });
+      onReady();
+      return async () => {};
+    };
+    const user = { id: randomUUID() };
+    const authService = { authenticate: async () => ({ user, claims: { client: "dashboard", role: "admin", exp: Math.floor(Date.now() / 1000) + 900 } }) };
+    const pool = {
+      query: async (sql) => {
+        if (sql.includes("max(change_id)")) return { rows: [{ last: "7" }] };
+        if (sql.startsWith("DELETE")) return { rows: [] };
+        throw new Error("connection terminated"); // the row lookup fails
+      },
+    };
+    const errors = [];
+    const stream = createLogStream({ pool, authService, listen, heartbeatMs: 60_000, log: { error: (...a) => errors.push(a.join(" ")) } });
+    const server = createServer(async (request, response) => {
+      if (!(await stream.handleStreamRoute(request, response))) response.writeHead(404).end();
+    });
+    await new Promise((resolve) => server.listen(0, resolve));
+    const at = `http://localhost:${server.address().port}/api/v1/access-logs/stream?access_token=x`;
+    try {
+      const all = reader(await fetch(at));
+      const doorOnly = reader(await fetch(`${at}&doorId=${randomUUID()}`));
+      await all.next((e) => e.event === "ready");
+      await doorOnly.next((e) => e.event === "ready");
+      await hooks.onPayload(JSON.stringify({ change_id: "8", kind: "access-log", event_id: randomUUID() }));
+      for (const events of [all, doorOnly]) {
+        // The failed row's door is unknown, so a door-filtered stream may have missed it too.
+        assert.deepEqual((await events.next((e) => e.event === "resync")).data, { reason: "EVENT_LOAD_FAILED" });
+        const deadline = Date.now() + 2000;
+        while (!events.closed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+        assert.ok(events.closed);
+      }
+      assert.ok(errors.some((e) => e.includes("connection terminated")), "the failure is still logged");
+      // A broken notification is treated the same way.
+      const again = reader(await fetch(at));
+      await again.next((e) => e.event === "ready");
+      await hooks.onPayload("{not json");
+      assert.deepEqual((await again.next((e) => e.event === "resync")).data, { reason: "EVENT_LOAD_FAILED" });
+      // The cursor is checked before anything is sent.
+      assert.equal((await fetch(`${at}&since=abc`)).status, 400);
+      assert.equal((await fetch(at, { headers: { "last-event-id": "0" } })).status, 400);
+    } finally {
+      await stream.stop();
+      server.close();
+    }
+  });
 });
 
 describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not set" }, () => {
@@ -111,6 +165,9 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
   let baseUrl;
   let stream;
   let idleStream;
+  let flakyStream;
+  let auths;
+  let failLoads = false;
   let login;
   let adminToken;
   let mobileToken;
@@ -140,9 +197,43 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     pool.query(
       `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, decision, reason_code,
          occurred_at_device, rssi_dbm, offline_review_required)
-       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, now(), $7, $8) RETURNING event_id`,
-      [doorId, deviceId, seq, memberId, extra.decision ?? "granted", extra.reason ?? "OK", extra.rssi ?? -60, extra.offline ?? false],
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, coalesce($9::timestamptz, now()), $7, $8) RETURNING event_id`,
+      [doorId, deviceId, seq, memberId, extra.decision ?? "granted", extra.reason ?? "OK", extra.rssi ?? -60,
+        extra.offline ?? false, extra.occurredAt ?? null],
     ).then((r) => r.rows[0].event_id);
+  const insertScore = (eventId, score, model = "iforest-3") =>
+    pool.query(
+      `INSERT INTO risk_scores (risk_score_id, event_id, log_id, model_version, score, label, top_factors, scored_at,
+         scored_by_client) VALUES (gen_random_uuid(), $1, $2, $3, $4, 'anomalous', '[]', now(), 'ce-risk')`,
+      [eventId, `evt-${eventId}`, model, score],
+    );
+  // A stream with its own options on its own server; open(query) returns its reader.
+  const ownStream = async (options) => {
+    const own = createLogStream({ pool, authService: auths, heartbeatMs: 60_000,
+      listen: pgListener(pool, { retryMs: 200, log: { error: () => {} } }), ...options });
+    const ownServer = createServer(async (request, response) => {
+      if (!(await own.handleStreamRoute(request, response))) response.writeHead(404).end();
+    });
+    await new Promise((resolve) => ownServer.listen(0, resolve));
+    return {
+      open: async (query) => {
+        const controller = new AbortController();
+        opened.push(controller);
+        return reader(await fetch(`http://localhost:${ownServer.address().port}/api/v1/access-logs/stream${query}`,
+          { signal: controller.signal }));
+      },
+      stop: async () => {
+        opened.forEach((c) => c.abort());
+        await own.stop();
+        ownServer.close();
+      },
+    };
+  };
+  const waitClosed = async (events) => {
+    const deadline = Date.now() + 2000;
+    while (!events.closed && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    return events.closed;
+  };
 
   before(async () => {
     const { default: pg } = await import("pg");
@@ -163,15 +254,25 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     const { authService, handleAuthRoute } = createAuth({
       store: createPgAuthStore(pool), keys: createJwtKeys([generateTestKey("live")]),
     });
+    auths = authService;
     const quiet = { error: () => {} };
     // Re-checks only before events (recheckMs is long), so the per-event check is what is tested here.
-    stream = createLogStream({ pool, authService, heartbeatMs: 100, recheckMs: 60_000, maxPerUser: 3,
+    stream = createLogStream({ pool, authService, heartbeatMs: 100, recheckMs: 60_000, maxPerUser: 3, log: quiet,
       listen: pgListener(pool, { retryMs: 200, log: quiet }), now: () => Date.now() + clockOffset });
     // Re-checks every 100 ms with no events: closes idle streams of a revoked admin.
     idleStream = createLogStream({ pool, authService, heartbeatMs: 60_000, recheckMs: 100,
       listen: pgListener(pool, { retryMs: 200, log: quiet }) });
+    // Row lookups fail while `failLoads` is set.
+    const flakyPool = {
+      query: (sql, params) => (failLoads && !sql.includes("live_log_changes")
+        ? Promise.reject(new Error("lookup failed")) : pool.query(sql, params)),
+      connect: () => pool.connect(),
+    };
+    flakyStream = createLogStream({ pool: flakyPool, authService, heartbeatMs: 60_000, recheckMs: 60_000,
+      log: quiet, listen: pgListener(pool, { retryMs: 200, log: quiet }) });
     server = createServer(async (request, response) => {
       if (await handleAuthRoute(request, response)) return;
+      if (request.url.includes("flaky=1") && await flakyStream.handleStreamRoute(request, response)) return;
       if (request.url.includes("idle=1") && await idleStream.handleStreamRoute(request, response)) return;
       if (await stream.handleStreamRoute(request, response)) return;
       response.writeHead(404).end();
@@ -191,6 +292,7 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     opened.forEach((c) => c.abort());
     await stream?.stop();
     await idleStream?.stop();
+    await flakyStream?.stop();
     await pool.query("DELETE FROM access_events WHERE door_id = ANY($1)", [[doorA, doorB]]);
     await pool.query("DELETE FROM door_devices WHERE door_id = ANY($1)", [[doorA, doorB]]);
     await pool.query("DELETE FROM doors WHERE door_id = ANY($1)", [[doorA, doorB]]);
@@ -314,6 +416,105 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     const eventId = await insertEvent(doorA, deviceA, 60);
     assert.ok(await fresh.next((e) => e.event === "access-log" && e.data.id === `evt-${eventId}`));
     again.controller.abort();
+  });
+
+  test("reconnecting with ?since= replays late door uploads and new scores for old logs (second review of #52)", async () => {
+    const oldEvent = await insertEvent(doorA, deviceA, 70, { occurredAt: new Date(Date.now() - 3 * 3600_000) });
+    const first = await open(withToken(`&doorId=${doorA}`));
+    const live = reader(first.response);
+    await live.next((e) => e.event === "ready");
+    const seenId = await insertEvent(doorA, deviceA, 71);
+    const seen = await live.next((e) => e.event === "access-log" && e.data.id === `evt-${seenId}`);
+    assert.match(seen.id, /^[1-9][0-9]*$/, "every change carries its SSE id");
+    first.controller.abort();
+
+    // While the dashboard is away: a door uploads an offline log from two hours ago, a log from before the
+    // last one seen gets a risk score, and a log on another door is stored.
+    const late = await insertEvent(doorA, deviceA, 72, { occurredAt: new Date(Date.now() - 2 * 3600_000), offline: true });
+    await insertScore(oldEvent, 0.91);
+    const otherDoor = await insertEvent(doorB, deviceB, 70);
+    // A reload "from the last log's occurred time" misses both: they are older than the last log seen.
+    const { rows } = await pool.query("SELECT occurred_at_device < (SELECT occurred_at_device FROM access_events WHERE event_id = $2) AS older FROM access_events WHERE event_id = $1", [late, seenId]);
+    assert.ok(rows[0].older);
+
+    const back = reader((await open(withToken(`&doorId=${doorA}&since=${seen.id}`))).response);
+    await back.next((e) => e.event === "ready");
+    const lateLog = await back.next((e) => e.event === "access-log" && e.data.id === `evt-${late}`);
+    assert.equal(lateLog.data.offlineGrant, true);
+    const score = await back.next((e) => e.event === "risk-update" && e.data.logId === `evt-${oldEvent}`);
+    assert.deepEqual(score.data, { logId: `evt-${oldEvent}`, riskScore: 0.91 });
+    assert.ok(BigInt(score.id) > BigInt(lateLog.id), "replayed in the order the rows were written");
+    assert.ok(BigInt(lateLog.id) > BigInt(seen.id));
+    // Live events still follow the replay.
+    const after = await insertEvent(doorA, deviceA, 73);
+    await back.next((e) => e.event === "access-log" && e.data.id === `evt-${after}`);
+    assert.equal(back.events.filter((e) => e.data?.id === `evt-${otherDoor}`).length, 0, "the door filter applies to the replay");
+    // The same works with the Last-Event-ID header that EventSource sends when it reconnects by itself.
+    const headerController = new AbortController();
+    opened.push(headerController);
+    const viaHeader = await fetch(`${baseUrl}/api/v1/access-logs/stream${withToken(`&doorId=${doorA}`)}`,
+      { headers: { "last-event-id": seen.id }, signal: headerController.signal });
+    await reader(viaHeader).next((e) => e.event === "access-log" && e.data.id === `evt-${late}`);
+    opened.forEach((c) => c.abort());
+  });
+
+  test("a failed lookup ends the stream with resync, and ?since= then delivers the missed log (second review of #52)", async () => {
+    await insertEvent(doorA, deviceA, 80); // so there is a change id to start from
+    const events = reader((await open(withToken(`&doorId=${doorA}&flaky=1`))).response);
+    const { lastChangeId } = (await events.next((e) => e.event === "ready")).data;
+    assert.match(lastChangeId, /^[1-9][0-9]*$/);
+    failLoads = true;
+    let missed;
+    try {
+      missed = await insertEvent(doorA, deviceA, 81);
+      assert.deepEqual((await events.next((e) => e.event === "resync")).data, { reason: "EVENT_LOAD_FAILED" });
+      assert.ok(await waitClosed(events));
+    } finally {
+      failLoads = false;
+    }
+    assert.equal(events.events.filter((e) => e.event === "access-log").length, 0);
+    const back = reader((await open(withToken(`&doorId=${doorA}&flaky=1&since=${lastChangeId}`))).response);
+    assert.ok(await back.next((e) => e.event === "access-log" && e.data.id === `evt-${missed}`));
+    opened.forEach((c) => c.abort());
+  });
+
+  test("a cursor that cannot be replayed gets reload, and the stream goes on (second review of #52)", async () => {
+    const gone = await insertEvent(doorA, deviceA, 90);
+    const { rows: [change] } = await pool.query(
+      "SELECT change_id::text AS id FROM live_log_changes WHERE ref_id = $1 AND kind = 'access-log'", [gone]);
+    await pool.query("DELETE FROM live_log_changes WHERE change_id = $1", [change.id]); // as if pruned
+    const expired = reader((await open(withToken(`&doorId=${doorA}&since=${change.id}`))).response);
+    await expired.next((e) => e.event === "ready");
+    assert.deepEqual((await expired.next((e) => e.event === "reload")).data, { reason: "CURSOR_EXPIRED" });
+    const next = await insertEvent(doorA, deviceA, 91);
+    await expired.next((e) => e.event === "access-log" && e.data.id === `evt-${next}`);
+
+    opened.forEach((c) => c.abort());
+
+    // More changes than the replay limit (20 on this stream): reload instead of a long replay.
+    const small = await ownStream({ replayLimit: 20 });
+    try {
+      const start = (await pool.query("SELECT max(change_id)::text AS id FROM live_log_changes")).rows[0].id;
+      for (let i = 0; i < 21; i++) await insertEvent(doorA, deviceA, 100 + i);
+      const many = await small.open(withToken(`&doorId=${doorA}&since=${start}`));
+      assert.deepEqual((await many.next((e) => e.event === "reload")).data, { reason: "TOO_MANY_CHANGES" });
+      assert.equal(many.events.filter((e) => e.event === "access-log").length, 0);
+    } finally {
+      await small.stop();
+    }
+
+    // Changes older than the retention are deleted when a stream opens.
+    const { rows: [old] } = await pool.query(
+      `INSERT INTO live_log_changes (kind, ref_id, changed_at) VALUES ('access-log', $1, now() - interval '25 hours')
+       RETURNING change_id::text AS id`, [gone]);
+    const pruning = await ownStream({});
+    try {
+      await (await pruning.open(withToken())).next((e) => e.event === "ready");
+      const { rows: left } = await pool.query("SELECT 1 FROM live_log_changes WHERE change_id = $1", [old.id]);
+      assert.equal(left.length, 0, "a change older than 24 h is deleted");
+    } finally {
+      await pruning.stop();
+    }
   });
 
   test("too many open streams for one admin gives 429", async () => {
