@@ -53,11 +53,13 @@ export function createPgUserStore(pool) {
       if (role) where.push(`system_role = ${next(role)}`);
       if (status) where.push(`account_status = ${next(status)}`);
       const { rows } = await pool.query(
-        `SELECT ${COLUMNS} FROM users ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        `SELECT ${COLUMNS},
+           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+         FROM users ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY created_at DESC, user_id DESC LIMIT ${next(limit)}`,
         params,
       );
-      return rows.map(toUserRow);
+      return rows.map((row) => ({ ...toUserRow(row), cursorCreatedAt: row.cursor_created_at }));
     },
 
     // Returns null when the email is already taken.

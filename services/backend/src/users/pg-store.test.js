@@ -86,4 +86,23 @@ describe("PostgreSQL user store", { skip: !url && "TEST_DATABASE_URL is not set"
       actions: ["user.create", "user.update", "user.deactivate"],
     });
   });
+
+  test("pagination retains PostgreSQL microseconds", async () => {
+    const first = await service.create(
+      { email: `micro-${tag}-a@example.com`, fullName: "Micro A", role: "user", initialPassword: "first-password" },
+      { id: adminId },
+    );
+    created.push(first.id);
+    const second = await service.create(
+      { email: `micro-${tag}-b@example.com`, fullName: "Micro B", role: "user", initialPassword: "first-password" },
+      { id: adminId },
+    );
+    created.push(second.id);
+    await pool.query("UPDATE users SET created_at = $2::timestamptz WHERE user_id = $1", [first.id, "2026-01-01T00:00:00.123900Z"]);
+    await pool.query("UPDATE users SET created_at = $2::timestamptz WHERE user_id = $1", [second.id, "2026-01-01T00:00:00.123100Z"]);
+    const page1 = await service.list(new URLSearchParams({ limit: "1", q: `micro-${tag}-` }));
+    const page2 = await service.list(new URLSearchParams({ limit: "1", q: `micro-${tag}-`, cursor: page1.page.nextCursor }));
+    assert.deepEqual(page1.data.map((user) => user.id), [first.id]);
+    assert.deepEqual(page2.data.map((user) => user.id), [second.id]);
+  });
 });
