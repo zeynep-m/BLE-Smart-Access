@@ -1,6 +1,7 @@
 // Risk scores (SW-T33), contract: POST and GET /api/v1/risk/scores (SW-T4, PR #45).
 // POST: the CE risk job (service token, scope risk:write) sends 1-200 RiskScore records.
 //       Upsert on (logId, modelVersion); unknown log ids are rejected one by one, the rest is stored.
+//       A score older (scoredAt) than the one already stored for that pair is rejected as STALE_SCORE.
 // GET:  dashboard admin, highest score first, the latest score of each event.
 // Advisory only: nothing here affects credential issuance.
 import { randomUUID } from "node:crypto";
@@ -8,7 +9,7 @@ import { ApiError, validationFailed } from "../auth/errors.js";
 import { sendError, sendJson } from "../auth/http.js";
 import { requireAuth, requireDashboardAdmin, requireService } from "../auth/middleware.js";
 import { iso, params } from "../lib/db.js";
-import { isTimestamp, readQuery } from "../lib/query.js";
+import { isTimestamp, isUuid, readQuery } from "../lib/query.js";
 
 const PATH = "/api/v1/risk/scores";
 export const MAX_BATCH = 200;
@@ -97,7 +98,8 @@ const encodeScoreCursor = (score, id) => Buffer.from(JSON.stringify({ s: String(
 function decodeScoreCursor(text) {
   try {
     const { s, i } = JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
-    if (!/^[01](\.[0-9]{1,3})?$/.test(s) || typeof i !== "string" || !/^[0-9a-f-]{36}$/i.test(i)) return null;
+    // Checked fully before the query: a bad score or id would otherwise fail in the ::numeric/::uuid cast (review of #50).
+    if (typeof s !== "string" || !/^(0(\.[0-9]{1,3})?|1(\.0{1,3})?)$/.test(s) || !isUuid(i)) return null;
     return { score: s, id: i };
   } catch {
     return null;
@@ -141,6 +143,7 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
       }
       const rejected = [];
       const known = [];
+      const written = [];
       for (const s of scores) {
         if (targetOf.has(s.logId)) known.push(s);
         else rejected.push({ logId: s.logId, reason: "UNKNOWN_LOG" });
@@ -149,7 +152,7 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
       for (const [column, constraint] of [["event_id", "risk_scores_event_model_key"], ["decision_id", "risk_scores_decision_model_key"]]) {
         const rows = known.filter((s) => targetOf.get(s.logId)[column]);
         if (!rows.length) continue;
-        await pool.query(
+        const { rows: saved } = await pool.query(
           `INSERT INTO risk_scores (risk_score_id, ${column}, log_id, model_version, score, label, top_factors,
              scored_at, scored_by_client)
            SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::numeric[], $6::text[],
@@ -157,7 +160,10 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
            ON CONFLICT ON CONSTRAINT ${constraint} DO UPDATE SET
              log_id = EXCLUDED.log_id, score = EXCLUDED.score, label = EXCLUDED.label,
              top_factors = EXCLUDED.top_factors, scored_at = EXCLUDED.scored_at,
-             scored_by_client = EXCLUDED.scored_by_client, received_at = now()`,
+             scored_by_client = EXCLUDED.scored_by_client, received_at = now()
+           -- A late retry of an older score never replaces a newer one (same scoredAt = same score, replaced).
+           WHERE risk_scores.scored_at <= EXCLUDED.scored_at
+           RETURNING log_id, model_version`,
           [
             rows.map(() => randomUUID()),
             rows.map((s) => targetOf.get(s.logId)[column]),
@@ -170,8 +176,15 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
             rows.map(() => clientId),
           ],
         );
+        written.push(...saved);
       }
-      return { stored: known.length, rejected };
+      const done = new Set(written.map((row) => `${row.log_id}\u0000${row.model_version}`));
+      let stored = 0;
+      for (const s of known) {
+        if (done.has(`${s.logId}\u0000${s.modelVersion}`)) stored += 1;
+        else rejected.push({ logId: s.logId, reason: "STALE_SCORE" });
+      }
+      return { stored, rejected };
     },
 
     async list(searchParams) {

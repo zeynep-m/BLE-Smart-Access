@@ -62,6 +62,10 @@ info:
       replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
     - Review of PR #36: `Schedule` is stored exactly as sent and read by the CE policy engine in this shape;
       `endTime` before `startTime` is an overnight window, `startTime` equal to `endTime` is rejected.
+    - Review of PR #50: `POST /risk/scores` never lets an older score replace a newer one for the same
+      (`logId`, `modelVersion`): a record whose `scoredAt` is before the stored one is rejected as `STALE_SCORE`
+      (the same `scoredAt` again is an idempotent retry). Cursors and date-time filters that are not valid
+      (bad UUID, impossible date such as 2026-02-30) are `400`, never a database error.
 
     Changes in 0.3.1:
     - Notification endpoints for SW-T9 (`contracts/api/notifications.md`): `GET /me/notifications`,
@@ -1196,7 +1200,7 @@ paths:
               items: { $ref: '#/components/schemas/RiskScore' }
       responses:
         '200':
-          description: Scores stored; unknown log IDs are rejected individually
+          description: Scores stored; unknown log IDs and stale scores are rejected individually
           content:
             application/json:
               schema:
@@ -1217,7 +1221,10 @@ paths:
                         logId: { type: string }
                         reason:
                           type: string
-                          enum: [UNKNOWN_LOG]
+                          enum: [UNKNOWN_LOG, STALE_SCORE]
+                          description: |
+                            `UNKNOWN_LOG`: no access log with this id. `STALE_SCORE`: a newer score (later
+                            `scoredAt`) is already stored for this `logId` and `modelVersion`; nothing changed.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
