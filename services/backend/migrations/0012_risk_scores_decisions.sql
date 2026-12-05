@@ -18,8 +18,7 @@ CREATE INDEX IF NOT EXISTS risk_scores_decision_latest_idx ON risk_scores (decis
 CREATE OR REPLACE FUNCTION notify_risk_score() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_notify('access_log_events',
-        json_build_object('kind', 'risk-update', 'event_id', coalesce(NEW.event_id, NEW.decision_id))::text);
+    PERFORM record_live_log_change('risk-update', coalesce(NEW.event_id, NEW.decision_id));
     RETURN NULL;
 END;
 $$;

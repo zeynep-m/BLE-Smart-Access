@@ -368,6 +368,15 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     assert.equal(event.data.id, `dec-${rows[0].decision_seq}`);
     assert.deepEqual([event.data.source, event.data.decision, event.data.reasonCode, event.data.rssi, event.data.userName],
       ["issuance", "DENIED", "OUTSIDE_SCHEDULE", -64, "Live Member"]);
+    // Decisions are in the change log too, so a reconnect with ?since= replays them (second review of #52).
+    assert.match(event.id, /^[1-9][0-9]*$/);
+    const before = String(BigInt(event.id) - 1n);
+    const { rows: [prior] } = await pool.query("SELECT 1 FROM live_log_changes WHERE change_id = $1", [before]);
+    if (prior) {
+      await closeAll(); // at most 3 streams per admin
+      const replayed = reader((await open(withToken(`&doorId=${doorB}&since=${before}`))).response);
+      assert.equal((await replayed.next((e) => e.event === "access-log" && e.data.id === event.data.id)).id, event.id);
+    }
   });
 
   test("the stream ends when the access token expires, with session-ended TOKEN_EXPIRED", async () => {
