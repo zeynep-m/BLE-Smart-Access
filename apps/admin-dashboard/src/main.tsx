@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { dashboardTitle } from "./config";
 import { login, logout, type DashboardSession } from "./auth";
+import logo from "./assets/logo.png";
 
 type UserStatus = "Active" | "Inactive";
 type AdminRole = "Administrator" | "Viewer";
@@ -101,7 +102,7 @@ function LoginScreen({ onLogin, sessionExpired }: { onLogin: (session: Dashboard
   return (
     <main className="login-screen">
       <form className="login-card" onSubmit={submit} noValidate>
-        <div className="login-brand"><span className="brand-mark">B</span><span>BLE Smart Access</span></div>
+        <div className="login-brand"><img className="brand-mark" src={logo} alt="" /><span>{dashboardTitle}</span></div>
         {sessionExpired && <div className="login-error" role="alert">Your session expired. Sign in again.</div>}
         <h1>Administrator sign in</h1>
         <p className="login-subtitle">Enter your account details to continue.</p>
@@ -218,7 +219,7 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar" aria-label="Primary navigation">
-        <div className="brand"><span className="brand-mark">B</span><span>{dashboardTitle}</span></div>
+        <div className="brand"><img className="brand-mark" src={logo} alt="" /><span>{dashboardTitle}</span></div>
         <nav className="nav">
           <a href="#dashboard">Dashboard</a>
           <a className={activePage === "users" ? "active" : ""} href="#users" aria-current={activePage === "users" ? "page" : undefined} onClick={() => setActivePage("users")}>Users</a>
