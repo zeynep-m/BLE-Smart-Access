@@ -262,6 +262,64 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       assert.equal(bad.status, 400);
     });
 
+    // Review of PR #36: narrowing a permission invalidates credentials issued under the old rules.
+    test("PATCH that narrows a permission revokes open credentials and bumps the door's version; widening does not", async () => {
+      const deviceId = (await pool.query("SELECT device_id FROM door_devices WHERE door_id = $1", [doorId])).rows[0].device_id;
+      const issue = async () => {
+        const credentialId = randomUUID();
+        await pool.query(
+          `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
+             expires_at, policy_version, key_id) VALUES ($1, $2, $3, $4, '\\x00', now(), now() + interval '1 minute', 1, 'k')`,
+          [credentialId, memberId, doorId, deviceId]);
+        return credentialId;
+      };
+      const status = async (credentialId) =>
+        (await pool.query("SELECT credential_status FROM credential_issuances WHERE credential_id = $1", [credentialId])).rows[0].credential_status;
+      const version = async () =>
+        Number((await pool.query("SELECT policy_version FROM door_devices WHERE device_id = $1", [deviceId])).rows[0].policy_version);
+      const restrictedAt = async () =>
+        (await pool.query("SELECT restricted_at FROM access_grants WHERE grant_id = $1", [permission.id])).rows[0].restricted_at;
+      const patch = (body) => call("PATCH", `/api/v1/permissions/${permission.id}`, { body });
+      // Start from 24/7, no end.
+      assert.equal((await patch({ schedule: null, validUntil: null })).status, 200);
+      await pool.query("UPDATE access_grants SET restricted_at = NULL WHERE grant_id = $1", [permission.id]);
+      await pool.query("UPDATE credential_issuances SET credential_status = 'revoked' WHERE user_id = $1 AND credential_status = 'issued'", [memberId]);
+
+      const narrowing = [
+        { schedule: { days: ["MON", "TUE"], startTime: "08:00", endTime: "18:00", timezone: "UTC" } }, // 24/7 -> a schedule
+        { schedule: { days: ["MON"], startTime: "08:00", endTime: "18:00", timezone: "UTC" } }, // a different schedule
+        { validUntil: "2097-01-01T00:00:00Z" }, // an end where there was none
+        { validUntil: "2096-01-01T00:00:00Z" }, // an earlier end
+        { validFrom: new Date(Date.now() + 3_600_000).toISOString() }, // a later start
+      ];
+      for (const body of narrowing) {
+        const credentialId = await issue();
+        const before = await version();
+        assert.equal((await patch(body)).status, 200, JSON.stringify(body));
+        assert.equal(await status(credentialId), "revoked", JSON.stringify(body));
+        assert.equal(await version(), before + 1, JSON.stringify(body));
+        assert.ok(await restrictedAt(), JSON.stringify(body));
+      }
+
+      await pool.query("UPDATE access_grants SET restricted_at = NULL WHERE grant_id = $1", [permission.id]);
+      const widening = [
+        { validFrom: new Date(Date.now() - 3_600_000).toISOString() }, // an earlier start
+        { validUntil: "2098-01-01T00:00:00Z" }, // a later end
+        { validUntil: null }, // no end
+        { schedule: null }, // 24/7
+        { schedule: null }, // no change
+      ];
+      for (const body of widening) {
+        const credentialId = await issue();
+        const before = await version();
+        assert.equal((await patch(body)).status, 200, JSON.stringify(body));
+        assert.equal(await status(credentialId), "issued", JSON.stringify(body));
+        assert.equal(await version(), before, JSON.stringify(body));
+        await pool.query("UPDATE credential_issuances SET credential_status = 'revoked' WHERE credential_id = $1", [credentialId]);
+      }
+      assert.equal(await restrictedAt(), null);
+    });
+
     test("DELETE revokes the grant and the user's open credentials for that door", async () => {
       const deviceId = (await pool.query("SELECT device_id FROM door_devices WHERE door_id = $1", [doorId])).rows[0].device_id;
       const credentialId = randomUUID();
