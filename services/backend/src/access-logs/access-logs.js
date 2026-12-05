@@ -12,7 +12,7 @@ const LOG_ID = /^evt-([0-9a-f-]{36})$/;
 
 export const LOG_SELECT = `
   SELECT e.event_id, e.door_id, e.device_sequence, e.user_id, e.credential_ref, e.decision, e.reason_code,
-         e.occurred_at_device, e.received_at_server, e.rssi_dbm, e.offline_review_required, e.reviewed_at,
+         e.occurred_at_device, e.received_at_server, e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at,
          e.reviewed_by_user_id, r.score AS risk_score, ${cursorTime("e.occurred_at_device")} AS cursor_time,
          (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
   FROM access_events e
@@ -36,6 +36,9 @@ export function toApiLog(row) {
     id: `evt-${row.event_id}`,
     occurredAt: iso(row.occurred_at_device),
     receivedAt: iso(row.received_at_server),
+    // How occurredAt was obtained (contracts/offline-sync "Time"). For server_receipt it is the upload time, not
+    // the access time, so time-of-day features must skip it (CE score_job, review of PR #38).
+    timeSource: row.time_source,
     userId: row.user_id,
     userName: row.user_name ?? null,
     doorId: row.door_id,
