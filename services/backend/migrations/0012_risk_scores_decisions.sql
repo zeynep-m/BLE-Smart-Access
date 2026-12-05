@@ -24,7 +24,7 @@ END;
 $$;
 
 DROP TRIGGER IF EXISTS risk_scores_notify ON risk_scores;
-CREATE TRIGGER risk_scores_notify AFTER INSERT OR UPDATE ON risk_scores
-    FOR EACH ROW EXECUTE FUNCTION notify_risk_score();
+CREATE CONSTRAINT TRIGGER risk_scores_notify AFTER INSERT OR UPDATE ON risk_scores
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION notify_risk_score();
 
 COMMIT;
