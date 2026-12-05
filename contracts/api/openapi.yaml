@@ -1947,6 +1947,14 @@ components:
             - type: 'null'
         receivedAt:
           $ref: '#/components/schemas/Timestamp'
+        timeSource:
+          type: string
+          enum: [device_uptime, server_receipt, server_clock]
+          description: |
+            How `occurredAt` was obtained (contracts/offline-sync, "Time"). `device_uptime`: rebuilt from the door's
+            uptime. `server_receipt`: the record was written before the door's last reboot and cannot be placed in
+            time, so `occurredAt` is the upload time, not the access time; time-of-day analysis must skip it
+            (CE score_job). `server_clock`: issuance decision, timed by the backend.
         userId:
           type: [string, 'null']
           format: uuid
