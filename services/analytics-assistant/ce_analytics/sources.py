@@ -4,9 +4,9 @@ The report (Section 3.2) has the risk component read events through the
 backend REST API, never from PostgreSQL directly. The backend's route is
 `GET /api/v1/access-logs` (contracts/api/openapi.yaml, `AccessLog`); this
 module converts those objects into the internal analytics frame, one row per
-door event:
+log entry:
 
-    event_id   str                  AccessLog.id (`dec-<n>` issuance decision, `door-<bleId>-<seq>` door event)
+    event_id   str                  AccessLog.id, opaque (`evt-<uuid>` door event, `dec-<n>` issuance decision)
     time       datetime (UTC)       AccessLog.occurredAt, or receivedAt when the door could not tell (null)
     user_id    str | None           AccessLog.userId
     door_id    str | None           AccessLog.doorId
@@ -14,6 +14,7 @@ door event:
     reason     str                  AccessLog.reasonCode
     rssi       float | None         AccessLog.rssi
     source     "issuance"|"device"  AccessLog.source
+    time_source str | None          AccessLog.timeSource (device_uptime, server_receipt, server_clock)
 
 Risk scores travel the other way too: `score_job` writes them to the backend,
 which returns each one as `AccessLog.riskScore` (0-1, same scale as
@@ -36,7 +37,7 @@ from typing import Callable, Protocol
 
 import pandas as pd
 
-COLUMNS = ["event_id", "time", "user_id", "door_id", "event", "reason", "rssi", "source"]
+COLUMNS = ["event_id", "time", "user_id", "door_id", "event", "reason", "rssi", "source", "time_source"]
 PAGE_LIMIT = 200                      # contract: Limit parameter, maximum 200
 MAX_PAGES = 5_000                     # stops a backend that never ends its cursor
 
@@ -60,7 +61,7 @@ def from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame:
         out.append({
             "event_id": str(r["id"]), "time": when, "user_id": r.get("userId"), "door_id": r.get("doorId"),
             "event": str(r["decision"]).upper(), "reason": r.get("reasonCode") or "", "rssi": r.get("rssi"),
-            "source": r.get("source", "device"),
+            "source": r.get("source", "device"), "time_source": r.get("timeSource"),
         })
     df = pd.DataFrame(out, columns=COLUMNS)
     if df.empty:
@@ -68,6 +69,36 @@ def from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame:
     df["time"] = pd.to_datetime(df["time"], utc=True, format="ISO8601")
     df["rssi"] = pd.to_numeric(df["rssi"], errors="coerce")
     return df.reset_index(drop=True)
+
+
+def one_row_per_attempt(df: pd.DataFrame) -> pd.DataFrame:
+    """The frame the risk model learns from: one row per access attempt.
+
+    With SW-T13 (PR #61) `GET /access-logs` lists credential decisions (`source: issuance`) next
+    to door events (`source: device`). A granted decision is followed by the door's own event for
+    the same attempt, so the model would count that attempt twice; a denied one never reaches the
+    door. Keep the door events and the denied decisions, as in the synthetic logs the model was
+    tuned on. The assistant still sees every row."""
+    if df.empty or "source" not in df.columns:
+        return df
+    granted_issuance = (df["source"] == "issuance") & (df["event"] == "GRANTED")
+    return df[~granted_issuance].reset_index(drop=True)
+
+
+def known_time(df: pd.DataFrame) -> pd.DataFrame:
+    """Rows whose time is the access time. `timeSource: server_receipt` (PR #50) marks a door record
+    written before the door's last reboot: its time is when it was uploaded, so every such record of
+    one upload gets the same time. The model's hour, gap and burst features would read that as many
+    accesses at once, so these rows are neither learned from nor scored (their riskScore stays null).
+    They are rare, and an offline grant among them is flagged for admin review anyway (ADR-0003)."""
+    if df.empty or "time_source" not in df.columns:
+        return df
+    return df[df["time_source"] != "server_receipt"].reset_index(drop=True)
+
+
+def for_model(df: pd.DataFrame) -> pd.DataFrame:
+    """What the risk model learns from and scores: one row per attempt, at a known time."""
+    return known_time(one_row_per_attempt(df))
 
 
 RISK_COLUMNS = ["event_id", "risk", "flagged", "risk_label"]

@@ -93,6 +93,40 @@ def test_a_log_returned_on_two_pages_is_scored_and_sent_once(tmp_path):
     assert len(sent) == len(set(sent)) == len(ROWS)
 
 
+def issuance(row, n, decision="GRANTED", reason="OK"):
+    """The credential decision that came before a door event (SW-T13, PR #61)."""
+    return {**row, "id": f"dec-{n}", "source": "issuance", "seq": None, "decision": decision, "reasonCode": reason}
+
+
+def test_a_granted_credential_decision_and_its_door_event_are_scored_as_one_attempt(tmp_path):
+    """After PR #61 GET /access-logs lists credential decisions next to door events. A granted
+    decision and the door event it led to are one attempt: only the door event is scored. A denied
+    decision never reaches the door, so it is the attempt and is scored."""
+    state = tmp_path / "state.json"
+    granted = [r for r in ROWS if r["decision"] == "GRANTED"][:20]
+    extra = [issuance(r, i) for i, r in enumerate(granted)]
+    extra += [issuance(ROWS[0], 100 + i, "DENIED", "NO_PERMISSION") for i in range(3)]
+    backend = FakeBackend(sorted(ROWS + extra, key=lambda r: r["occurredAt"]))
+    r = run(source(backend), state, now=NOW)
+    sent = {s["logId"] for p in backend.posts for s in p}
+    assert r.window_events == r.sent == len(ROWS) + 3
+    assert {"dec-100", "dec-101", "dec-102"} <= sent
+    assert not any(f"dec-{i}" in sent for i in range(20))
+
+
+def test_records_without_an_access_time_are_neither_learned_from_nor_scored(tmp_path):
+    """timeSource server_receipt (PR #50): written before the door's last reboot, so occurredAt is the
+    upload time and all of them share it. Scoring them would read as a burst of accesses."""
+    state = tmp_path / "state.json"
+    upload = ROWS[-1]["occurredAt"]
+    late = [{**r, "id": f"{r['id']}-old", "occurredAt": upload, "timeSource": "server_receipt"} for r in ROWS[:15]]
+    backend = FakeBackend([{**r, "timeSource": "device_uptime"} for r in ROWS] + late)
+    r = run(source(backend), state, now=NOW)
+    sent = {s["logId"] for p in backend.posts for s in p}
+    assert r.window_events == r.sent == len(ROWS) and r.not_modelled == 15
+    assert not any(i.endswith("-old") for i in sent)
+
+
 def test_unknown_log_ids_are_reported_and_not_retried(tmp_path):
     state = tmp_path / "state.json"
     unknown = {ROWS[3]["id"], ROWS[10]["id"]}
