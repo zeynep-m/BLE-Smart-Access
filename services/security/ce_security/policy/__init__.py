@@ -6,6 +6,7 @@ from .models import (  # noqa: F401
     DoorContext,
     GrantContext,
     IssuanceRecord,
+    IssuedCredential,
     OutstandingCredential,
     UserContext,
 )

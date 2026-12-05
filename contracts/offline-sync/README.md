@@ -1,6 +1,6 @@
 # Offline synchronization contract
 
-Status: **proposed by CE** (CE-T4, CE-T13). Needs review from SW (backend endpoints) and EEE (firmware, flash) and the advisor sign-off of AD-T1.
+Status: **CE implementation of the door endpoints in `contracts/api/openapi.yaml`** (`GET /doors/{bleDoorId}/revocations`, `POST /doors/{bleDoorId}/logs`). Fields the contract does not have are marked *proposed* and listed in [ce-contract-proposals](../../docs/architecture/ce-contract-proposals.md). Needs EEE (firmware, flash) review and the advisor sign-off of AD-T1 (OQ-10).
 Decision record: [ADR-0003](../../docs/decisions/ADR-0003-hybrid-offline-policy.md).
 
 ## The hybrid policy, as implemented
@@ -9,42 +9,42 @@ Decision record: [ADR-0003](../../docs/decisions/ADR-0003-hybrid-offline-policy.
 |---|---|
 | Online verification is the default | Every credential is issued online by the CE policy engine at request time; nothing is pre-issued. |
 | Signed, time-limited offline authorization | The credential itself is the signed, time-limited authorization: the door verifies it locally (signature, door id, rotating challenge ≤ 60 s, RSSI, local revocation list) without contacting the backend. |
-| Mandatory review of anything approved offline | A door whose last successful sync is older than `max_sync_age` (default 10 min) or that has not synced since boot is **offline**. Every event it records then carries `offline: true`, which becomes `access_events.offline_review_required = true`. |
-| Offline mode can be turned off per door | Door setting `offline_mode`: `allow` (default) verifies and flags; `deny` refuses with `OFFLINE_NOT_ALLOWED` while offline. Stored per device (see schema requests) and provisioned to the door. |
+| Mandatory review of anything approved offline | A door whose last successful sync is older than `max_sync_age` (default 10 min) or that has not synced since boot is **offline**. Every event it records then carries `offline: true` (*proposed* field), which becomes `access_events.offline_review_required = true` when the event is GRANTED. |
+| Offline mode can be turned off per door | Door setting `offlineMode`: `enabled` (default) verifies and flags; `disabled` refuses with `OFFLINE_NOT_ALLOWED` while offline. Delivered to the door inside the signed revocation list (`config`, *proposed*), so it needs no extra channel. |
 
-Bounded exposure: a revoked user can open a door only with a credential issued before the revocation, only within its 60 s, and only at a door that has not synced since. In `deny` mode the exposure is additionally capped at `max_sync_age`.
+Bounded exposure: a revoked user can open a door only with a credential issued before the revocation, only within its 60 s, and only at a door that has not synced since. In `disabled` mode the exposure is additionally capped at `max_sync_age`.
 
 ## Door → backend endpoints (implemented by SW, signed and verified by CE)
 
-The door never talks to the CE service. The backend exposes two routes for the door and asks the CE security service to sign or verify (see [ce-security-internal](../api/ce-security-internal.md)).
+The door never talks to the CE service. Both routes are keyed by the door's `bleId`; the backend asks the CE security service to sign or verify (see [ce-security-internal](../api/ce-security-internal.md)).
 
 ### Revocation list (door pulls)
 
-`GET /api/v1/doors/{door_id}/revocations?nonce=<32 hex>` (route name is SW's choice). The door generates a fresh random nonce for every fetch.
+`GET /api/v1/doors/{bleDoorId}/revocations?nonce=<32 hex>` with header `X-CE-Tag: hex(HMAC-SHA256(door_key, "ce-revreq/v1\n<door bleId, decimal>\n<nonce>"))`. The nonce (*proposed* query parameter) is fresh random per fetch. The request tag proves the fetch comes from the door (OQ-8, agreed with SW-T35): without it anyone could read who is revoked on a door, or make the backend and CE sign lists on demand. The backend passes it as `request_tag` to the sign call; a wrong tag gets `401` and no list.
 
-Response body, exact bytes as signed:
+Response body, exact bytes as signed (contract `RevocationListMessage` plus the proposed fields):
 
 ```json
-{"type":"revocation-list","door_id":"<uuid>","version":12,"nonce":"<the door's nonce>","user_ids":["<uuid>", "..."]}
+{"type":"revocation-list","doorId":1,"version":12,"userIds":[2,7],"nonce":"<the door's nonce>","config":{"offlineMode":"enabled","rssiThreshold":-70}}
 ```
 
-Header `X-CE-Tag: <hex HMAC>` with label `ce-revlist/v2`. The backend gets body and tag from `POST /internal/v1/revocation-lists/sign`, passing the door's nonce through.
+`userIds` are user bleIds, sorted. Header `X-CE-Tag: <hex>`, label `ce-revlist/v1`. The backend gets body and tag from `POST /internal/v1/revocation-lists/sign`.
 
-Door rules: verify the tag before parsing; reject another door's list; reject a list whose `nonce` is not the one it just sent (a captured old list cannot be replayed to make an offline door look synced); reject a version lower than the one held (rollback); at most 256 users; persist the list to flash before using it (survives power cuts). Only an accepted list resets the door's offline clock. If the stored list exists but cannot be read at boot, the door refuses every credential (`OFFLINE_NOT_ALLOWED`) until its next successful sync, so a corrupted file can never un-revoke anyone.
+Door rules: verify the tag before parsing; reject another door's list; reject a `nonce` that is not the one just sent (a captured old list cannot make an offline door look synced; the contract has no other freshness, so this is a proposal); reject a lower version (rollback); at most 256 users; persist before use. Only an accepted list resets the offline clock. A stored list that cannot be read at boot makes the door refuse every credential until the next sync, so a corrupted file can never un-revoke anyone.
 
-Which users the backend puts on a door's list: every user with a grant on that door whose account was disabled, or whose grant on that door was revoked, **within the last 24 hours** (`users.updated_at`, `access_grants.revoked_at`). A credential lives 60 s and a door counts as offline after 10 minutes, so older entries add nothing, and the window keeps lists far below the 256-entry limit. `version` is `door_devices.policy_version`.
+Who is on a door's list: every user with a grant on that door whose account was disabled or whose grant was revoked within the last 24 hours. `version` is `door_devices.policy_version`.
 
 ### Access-log batch (door pushes)
 
-`POST /api/v1/doors/{door_id}/logs` with header `X-CE-Tag` (label `ce-logbatch/v2`). Body:
+`POST /api/v1/doors/{bleDoorId}/logs` with header `X-CE-Tag` (label `ce-logbatch/v1`). Body (contract `LogBatch`):
 
 ```json
-{"type":"log-batch","door_id":"<uuid>","boot_id":3,"uptime_ms":812345,
- "records":[{"seq":41,"boot_id":3,"uptime_ms":790001,"event":"granted","reason":"OK",
-             "user_id":"<uuid|null>","credential_id":"<uuid|null>","rssi":-58,"offline":false}]}
+{"type":"log-batch","doorId":1,"bootId":3,"uptimeMs":812345,
+ "records":[{"seq":41,"bootId":3,"uptimeMs":790001,"event":"GRANTED","reason":"OK",
+             "userId":2,"credentialId":"<32 hex|null>","rssi":-58,"offline":false}]}
 ```
 
-The backend forwards body and tag to `POST /internal/v1/log-batches/verify`, inserts the returned rows into `access_events` with `ON CONFLICT (device_id, device_sequence) DO NOTHING`, and answers the door `{"ack_up_to": 41, "accepted": n, "duplicates": m}`. The door deletes records up to `ack_up_to` from flash only after that answer.
+`offline` is *proposed*. The backend forwards body and tag to `POST /internal/v1/log-batches/verify`, inserts the returned rows into `access_events` with `ON CONFLICT (device_id, device_sequence) DO NOTHING`, and answers the door `LogBatchAck` `{"accepted":n,"duplicates":m,"ackUpTo":41}` with header `X-CE-Tag: <ack_tag>` (the `ack_tag` the verify call returned, passed on unchanged). The door deletes records up to `ackUpTo` only if the tag verifies and `ackUpTo` is not larger than the highest `seq` in the batch it sent (OQ-13): `ack_tag = hex(HMAC-SHA256(door_key, "ce-logack/v1\n<door bleId>\n<ackUpTo>\n<hex SHA-256 of the batch body>"))`. Without it, an attacker on the door's Wi-Fi could drop the upload, answer "stored", and the records would be lost. An unsigned or wrong ack leaves the queue untouched for the next sync.
 
 ## Door-side storage rules (EEE firmware)
 

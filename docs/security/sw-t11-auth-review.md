@@ -46,4 +46,6 @@ touches `services/backend/`, against PostgreSQL 16 with every migration applied.
 - Access tokens stay valid until `exp` (15 min) after logout; disable/role change/revoke access cut them at once via `ver`.
 - The login rate limiter is in memory, per process; a multi-instance deployment needs a shared store.
 - The refresh cookie is `Secure`, so the dashboard needs HTTPS (or localhost) to keep it.
+- Dashboard login and refresh put the refresh token only in the HttpOnly cookie, not in JSON. Mobile token
+  responses still contain the refresh token; HttpOnly does not stop XSS from making authenticated requests.
 - `POST /auth/service-token` is not implemented yet.

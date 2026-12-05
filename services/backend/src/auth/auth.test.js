@@ -131,6 +131,8 @@ describe("POST /auth/login", () => {
     const admin = await login("admin@example.com", "dashboard");
     assert.equal(admin.status, 200);
     assert.match(admin.headers.get("set-cookie"), /refresh_token=.+; HttpOnly; Secure; SameSite=Strict; Path=\/api\/v1\/auth/);
+    assert.equal(Object.hasOwn(admin.body, "refreshToken"), false);
+    assert.equal(keys.verify(admin.body.accessToken).client, "dashboard");
     const member = await login("member@example.com", "dashboard");
     assert.equal(member.status, 403);
     assert.equal(member.body.error.code, "FORBIDDEN");
@@ -153,6 +155,8 @@ describe("POST /auth/refresh", () => {
     const second = await call("POST", "/api/v1/auth/refresh", { body: { refreshToken: first.refreshToken } });
     assert.equal(second.status, 200);
     assert.notEqual(second.body.refreshToken, first.refreshToken);
+    assert.equal(Object.hasOwn(second.body, "client"), false);
+    assert.equal(second.headers.get("set-cookie"), null);
     assert.equal(keys.verify(second.body.accessToken).sid, keys.verify(first.accessToken).sid);
   });
 
@@ -171,8 +175,29 @@ describe("POST /auth/refresh", () => {
     const cookie = loginResponse.headers.get("set-cookie").split(";")[0];
     const refreshed = await call("POST", "/api/v1/auth/refresh", { cookie });
     assert.equal(refreshed.status, 200);
-    assert.match(refreshed.headers.get("set-cookie"), /^refresh_token=/);
+    assert.match(refreshed.headers.get("set-cookie"), /^refresh_token=.+; HttpOnly; Secure; SameSite=Strict; Path=\/api\/v1\/auth/);
+    assert.notEqual(refreshed.headers.get("set-cookie").split(";")[0], cookie);
+    assert.equal(Object.hasOwn(refreshed.body, "refreshToken"), false);
+    assert.equal(Object.hasOwn(refreshed.body, "client"), false);
     assert.equal(keys.verify(refreshed.body.accessToken).client, "dashboard");
+  });
+
+  test("dashboard refresh sent in the body still returns its token only in a cookie", async () => {
+    const loginResponse = await login("admin@example.com", "dashboard");
+    const token = loginResponse.headers.get("set-cookie").split(";")[0].slice("refresh_token=".length);
+    const refreshed = await call("POST", "/api/v1/auth/refresh", { body: { refreshToken: token } });
+    assert.equal(refreshed.status, 200);
+    assert.equal(Object.hasOwn(refreshed.body, "refreshToken"), false);
+    assert.match(refreshed.headers.get("set-cookie"), /^refresh_token=.+; HttpOnly; Secure; SameSite=Strict; Path=\/api\/v1\/auth/);
+    assert.equal(keys.verify(refreshed.body.accessToken).client, "dashboard");
+  });
+
+  test("a mobile refresh token sent in a cookie still returns the mobile response", async () => {
+    const first = (await login("member@example.com")).body;
+    const refreshed = await call("POST", "/api/v1/auth/refresh", { cookie: `refresh_token=${first.refreshToken}` });
+    assert.equal(refreshed.status, 200);
+    assert.notEqual(refreshed.body.refreshToken, first.refreshToken);
+    assert.match(refreshed.headers.get("set-cookie"), /^refresh_token=/);
   });
 
   test("unknown token gives 401", async () => {
