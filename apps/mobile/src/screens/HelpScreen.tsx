@@ -8,8 +8,8 @@ export function HelpScreen() {
 
       {[
         ["1", "Turn on Bluetooth", "Keep Bluetooth enabled while you move to the door."],
-        ["2", "Go to the door", "Move close enough for the app to discover the nearest door."],
-        ["3", "Hold to open", "Press and hold the unlock ring for about half a second."],
+        ["2", "Scan for devices", "Home searches for compatible access devices while the app is in use."],
+        ["3", "Unlocking is not available yet", "A discovered device does not prove access or open a door."],
       ].map(([number, title, description]) => (
         <View key={number} style={styles.stepCard}>
           <View style={styles.stepNumber}><Text style={styles.stepNumberText}>{number}</Text></View>
@@ -25,11 +25,11 @@ export function HelpScreen() {
         <Text style={styles.problemTitle}>Bluetooth is off</Text>
         <Text style={styles.problemText}>Enable Bluetooth in iOS Settings, then return to Home.</Text>
         <View style={styles.divider} />
-        <Text style={styles.problemTitle}>The door is out of range</Text>
-        <Text style={styles.problemText}>Move closer to the door and try again.</Text>
+        <Text style={styles.problemTitle}>No devices found</Text>
+        <Text style={styles.problemText}>Check that the access device is powered on, move closer, and scan again.</Text>
         <View style={styles.divider} />
         <Text style={styles.problemTitle}>Access is denied</Text>
-        <Text style={styles.problemText}>Open History for the exact denial reason or contact an administrator.</Text>
+        <Text style={styles.problemText}>Contact an administrator. Access History currently contains demo data.</Text>
       </View>
 
       <Text style={styles.sectionTitle}>Administrator contact</Text>

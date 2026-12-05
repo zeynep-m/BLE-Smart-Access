@@ -28,17 +28,25 @@ new native build. If an iOS project already exists, its native assets must be
 updated separately or regenerated before building.
 
 SW-T18 adds the iOS Bluetooth usage description and permission-state helper.
-SW-T19–SW-T21 will implement scanning, connection, and identifier handling.
+SW-T19–SW-T21 provide scanning, connection, and identifier helpers.
 
 The BLE config plugin adds the iOS Bluetooth usage description during
 prebuild. The app observes `BleManager` state rather than treating Bluetooth
 as guaranteed: `PoweredOn` enables BLE actions, while denied, powered-off, or
 unsupported states remain non-blocking and can be explained by the Home UI.
 
-The SW-T19 scanner filters advertisements by the shared access service UUID,
-reports each device once per scan, and returns a cleanup function that stops
-the active scan. It does not treat a device name or BLE identifier as proof of
-authorization.
+The Home screen scans for 10 seconds when it is focused, the app is in the
+foreground, and Bluetooth is powered on. It stops scanning when the screen
+loses focus, the app backgrounds, Bluetooth becomes unavailable, or the scan
+completes. Scan again starts a fresh scan. Only advertisements with a valid
+door identifier are displayed; names and identifiers are unverified and
+results may be stale after the scan. Bluetooth and scan failures are shown.
+
+The scanner filters advertisements by the shared access service UUID and
+reports each valid device once per scan. Discovery alone does not connect to a
+device, check assigned doors or access rights, or unlock a door. Unlocking
+requires the credential and firmware integration still in progress.
+Access History remains demo data.
 
 SW-T20 connects to a discovered device with a 5-second timeout, discovers its
 GATT services and characteristics before use, and exposes explicit cleanup for
@@ -65,10 +73,11 @@ npm run start
 npm run ios
 npm run typecheck
 npm run test:auth
+npm run test:ble
 npm run test:settings
 ```
 
-The authentication tests use Node.js 22.18 or newer for TypeScript type stripping.
+The authentication and BLE tests use Node.js 22.18 or newer for TypeScript type stripping.
 
 ## Backend sign-in
 

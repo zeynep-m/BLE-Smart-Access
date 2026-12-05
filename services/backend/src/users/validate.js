@@ -85,7 +85,7 @@ export function validateUserQuery(searchParams) {
 
 // Keyset cursor: newest first by (createdAt, id).
 export const encodeCursor = (user) =>
-  Buffer.from(JSON.stringify({ c: new Date(user.createdAt).toISOString(), i: user.id })).toString("base64url");
+  Buffer.from(JSON.stringify({ c: user.cursorCreatedAt ?? new Date(user.createdAt).toISOString(), i: user.id })).toString("base64url");
 
 export function decodeCursor(text) {
   try {

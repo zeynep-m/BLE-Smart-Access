@@ -53,11 +53,13 @@ export function createPgUserStore(pool) {
       if (role) where.push(`system_role = ${next(role)}`);
       if (status) where.push(`account_status = ${next(status)}`);
       const { rows } = await pool.query(
-        `SELECT ${COLUMNS} FROM users ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        `SELECT ${COLUMNS},
+           to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+         FROM users ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY created_at DESC, user_id DESC LIMIT ${next(limit)}`,
         params,
       );
-      return rows.map(toUserRow);
+      return rows.map((row) => ({ ...toUserRow(row), cursorCreatedAt: row.cursor_created_at }));
     },
 
     // Returns null when the email is already taken.
@@ -81,14 +83,24 @@ export function createPgUserStore(pool) {
       }
     },
 
-    // revokeAccess: bump token_version, end refresh sessions, revoke issued BLE credentials.
-    async updateUser(id, changes, { at, revokeAccess, ...auditInfo }) {
+    async updateUser(id, changes, { at, skipIfUnchanged = false, ...auditInfo }) {
       return inTransaction(pool, async (client) => {
+        const locked = await client.query(`SELECT ${COLUMNS} FROM users WHERE user_id = $1 FOR UPDATE`, [id]);
+        const current = toUserRow(locked.rows[0]);
+        if (!current) return null;
+        const next = {
+          displayName: changes.displayName ?? current.displayName,
+          role: changes.role ?? current.role,
+          status: changes.status ?? current.status,
+        };
+        if (skipIfUnchanged && next.displayName === current.displayName &&
+            next.role === current.role && next.status === current.status) return current;
+        const revokeAccess = next.role !== current.role || next.status !== current.status;
         const { rows } = await client.query(
           `UPDATE users SET display_name = $2, system_role = $3, account_status = $4, updated_at = $5,
              token_version = token_version + CASE WHEN $6::boolean THEN 1 ELSE 0 END
            WHERE user_id = $1 RETURNING ${COLUMNS}`,
-          [id, changes.displayName, changes.role, changes.status, at, revokeAccess],
+          [id, next.displayName, next.role, next.status, at, revokeAccess],
         );
         if (revokeAccess) {
           await client.query("UPDATE refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL", [
