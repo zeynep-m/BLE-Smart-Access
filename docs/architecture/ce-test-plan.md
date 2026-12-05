@@ -4,8 +4,8 @@
 |---|---|---|
 | **Authentication** | | |
 | Replay resistance: 0 successful entries over ≥ 50 replays (in window, after expiry, after rotation, other door) | `services/security/tests/test_door.py::test_replay_suite_zero_successful_replays_in_50_cases` | ✅ simulator · repeat on hardware (CE-T21) |
-| Every door check rejects with its own reason | `test_door.py`, `firmware/esp32-c3/host_test` (54 steps; C agrees with Python step by step) | ✅ |
-| Man-in-the-middle on BLE and on the door's Wi-Fi: changed, spliced, delayed, redirected, copied credentials; tampered or replayed revocation lists and log batches | `services/security/tests/test_mitm.py`, [results](ce-mitm-tests.md) | ✅ simulator · ⚠️ forged log-upload ack deletes records (OQ-13) · unchanged relay near the door bounded only by RSSI and 60 s · repeat on hardware (CE-T21) |
+| Every door check rejects with its own reason | `test_door.py`, `firmware/esp32-c3/host_test` (61 steps + fetch tag + signed ack; C agrees with Python step by step) | ✅ |
+| Man-in-the-middle on BLE and on the door's Wi-Fi: changed, spliced, delayed, redirected, copied credentials; tampered or replayed revocation lists and log batches | `services/security/tests/test_mitm.py`, [results](ce-mitm-tests.md) | ✅ simulator (incl. forged and replayed log-upload acks, OQ-13 fixed) · unchanged relay near the door bounded only by RSSI and 60 s · repeat on hardware (CE-T21) |
 | Crypto timing on the ESP32-C3 | needs the board | ⏳ CE-T12 |
 | Proximity: ≥ 95 % accepted at the intended distance, ≥ 95 % rejected at 2× | threshold logic tested; calibration needs the board | ⏳ CE-T12 (OQ-9) |
 | **Policy** | | |
@@ -16,7 +16,7 @@
 | **Offline / sync** | | |
 | No access records lost across 20 disconnect/reconnect cycles, ≥ 10 events each, ≥ 5 power cuts | `services/security/tests/test_sync.py::test_reconciliation...` (also lost acks) | ✅ simulator · repeat on hardware (CE-T22) |
 | Revocation reaches the door, survives reboot, rejects rollback | `test_sync.py`, `test_access_flow.py` | ✅ |
-| Hybrid policy: offline events flagged, `deny` doors refuse when offline | `test_door.py`, `test_access_flow.py` | ✅ |
+| Hybrid policy: offline events flagged, `disabled` doors refuse when offline | `test_door.py`, `test_access_flow.py` | ✅ |
 | **Risk & assistant** | | |
 | Detection ≥ 85 %, false positives ≤ 10 % | `python -m ce_analytics.evaluate` (part 1) | ✅ about 90 % / 5 % on synthetic data with subtle anomalies · repeat on real logs (ML task 17) |
 | Slow and stealthy campaigns noticed (ML task 18) | `python -m ce_analytics.evaluate` (part 2), `tests/test_slow_attacks.py`, [scenarios](ce-slow-attack-scenarios.md) | ⚠️ 81 % of campaigns at 3.3 % false positives; account sharing 50 %, time drift 60 % |
@@ -30,9 +30,9 @@
 
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
-python -m pytest services/security/tests                 # 89 unit tests + 1 known gap (xfail)
-python -m pytest services/analytics-assistant/tests      # 33 tests
-python -m pytest tests/integration/ce_access_flow        # 8 end-to-end tests
+python -m pytest services/security/tests                 # 119 unit tests (incl. 17 MitM, credential ID mapping)
+python -m pytest services/analytics-assistant/tests      # 86 tests
+python -m pytest tests/integration/ce_access_flow        # 13 end-to-end tests (incl. validation against contracts/api/openapi.yaml)
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
 python tests/integration/ce_access_flow/demo.py
 python tests/integration/ce_access_flow/trace.py 5

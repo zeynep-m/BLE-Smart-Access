@@ -33,8 +33,33 @@ UUIDs are reserved for this project and are not production signing keys or crede
 - The access device advertises the service UUID as a GATT peripheral. The mobile
   client acts as the central.
 - The device advertisement must not contain credentials, access grants, user
-  identifiers, or other sensitive data. A local name may be included for
-  diagnostics, but it is not an authorization signal.
+  identifiers, or other sensitive data. The door `bleId` in the manufacturer
+  data and the local name are identifiers for discovery and display only, not
+  authorization signals.
+
+### Advertisement layout
+
+The advertising packet carries three AD structures (29 of 31 bytes):
+
+| AD structure | Length byte | AD type | Data | Bytes |
+|---|---|---|---|---|
+| Flags | `0x02` | `0x01` | `0x06` (LE General Discoverable, BR/EDR not supported) | 3 |
+| Complete list of 128-bit service UUIDs | `0x11` | `0x07` | service UUID `7f2a0000-7b4e-4c1a-9d8f-000000000001`, little-endian as required by the Core Specification | 18 |
+| Manufacturer specific data | `0x07` | `0xFF` | company ID `0xFFFF` (reserved for testing), then the logical door `bleId` as 4 bytes **big-endian** | 8 |
+
+- The company ID is written in the usual BLE byte order (little-endian); for
+  `0xFFFF` both orders give `FF FF`. The 4 bytes that follow are the door
+  `bleId` in big-endian order, for example `bleId` 987654321 (`0x3ADE68B1`) is
+  sent as `3A DE 68 B1`.
+- The advertised identifier is the logical door's `bleId` (`door_ble_id`), not
+  `device_ref`. A replaced device keeps advertising the same door `bleId`.
+- The complete local name (AD type `0x09`) is sent in the scan response, not in
+  the advertising packet. It is the door's `bleLocalName` from the backend and
+  is used only for display and diagnostics.
+- Service data (AD type `0x21`) is not used: it repeats the 128-bit service UUID
+  and would make the packet 43 bytes, over the 31-byte limit.
+- A client ignores manufacturer data with a company ID other than `0xFFFF` or a
+  length other than 6 data bytes, and treats a `bleId` of `0` as invalid.
 - `device_ref` is the unsigned 32-bit identifier of the physical access device.
   It is in the range `1` through `4294967295` and is provisioned once during
   registration.
@@ -138,12 +163,19 @@ The device status characteristic uses UTF-8 JSON:
   "version": 1,
   "type": "device_status",
   "device_ref": 123456789,
+  "door_ble_id": 987654321,
   "state": "ready"
 }
 ```
 
-`state` is one of `ready`, `busy`, or `error`. A status message is informative
-only; it does not grant access or replace the unlock response.
+- `state` is one of `ready`, `busy`, or `error`.
+- `door_ble_id` is the logical door `bleId` provisioned on the device. It must
+  equal the `bleId` in the advertisement's manufacturer data. The firmware
+  always sends it; it was added as an additive field, so clients built before
+  it was added ignore it.
+
+A status message is informative only; it does not grant access or replace the
+unlock response.
 
 ## MTU and message framing
 
@@ -177,16 +209,27 @@ be large enough that compact JSON plus framing exceeds the default MTU.
   immutable for the lifetime of the device.
 - Door `bleId` is immutable and is assigned to the logical door by the backend.
 - The mobile app validates `device_ref` and `door_ble_id` before sending an unlock
-  request. Unknown or mismatched identifiers are rejected.
+  request. Unknown or mismatched identifiers are rejected. In particular, the
+  app compares the `door_ble_id` from the device status with the `bleId` it saw
+  in the advertisement, and stops if they differ.
+- The app maps the door `bleId` to a door from the backend's door list for the
+  signed-in user, and requests the credential for that door. The BLE
+  identifiers never decide access: the backend and CE decide when the credential
+  is issued, and the door checks the credential.
 - Device replacement revokes the previous device record and registers a new
   record; the previous identifier is not reused.
 
 ## Behavior
 
-1. The client scans for the service UUID and connects to the access point.
+1. The client scans for the service UUID, reads the door `bleId` from the
+   manufacturer data, and shows the doors it recognises (by name from the
+   backend; RSSI may be used to sort the list by distance in the UI only). The
+   client connects to the door the user chooses.
 2. The client performs MTU exchange and rejects unsupported framing.
 3. The client subscribes to the response characteristic before writing a request.
-4. The client reads the challenge characteristic.
+4. The client reads the device status characteristic, checks that
+   `door_ble_id` matches the advertised `bleId`, and then reads the challenge
+   characteristic.
 5. The client writes one request containing the credential and waits for exactly
    one response with the same `request_id`. The device checks that the
    credential's logical-door `bleId` matches `door_ble_id`.

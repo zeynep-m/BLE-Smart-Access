@@ -122,6 +122,7 @@ export function createAuthService({ store, keys, limiter = createLoginLimiter(),
       const tokenHash = hashRefreshToken(refreshToken);
       const row = await store.findRefreshToken(tokenHash);
       if (!row) throw tokenInvalid();
+      if (!CLIENTS.includes(row.client)) throw new Error("Invalid refresh token client");
       const at = now();
       if (row.usedAt || row.revokedAt || row.sessionRevoked) {
         await store.revokeSession(row.sessionId, at);
@@ -138,7 +139,8 @@ export function createAuthService({ store, keys, limiter = createLoginLimiter(),
         await store.revokeSession(row.sessionId, at);
         throw tokenInvalid();
       }
-      return issueTokens(user, { sessionId: row.sessionId, client: row.client });
+      const tokens = await issueTokens(user, { sessionId: row.sessionId, client: row.client });
+      return { ...tokens, client: row.client };
     },
 
     async logout(auth) {

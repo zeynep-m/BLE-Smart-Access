@@ -11,7 +11,7 @@ const nearbyDoors = [
   { id: "D-017", name: "Storage", location: "Building B, Basement" },
 ];
 
-export function HomeScreen({ navigation }: Props) {
+export function HomeScreen({ navigation, route }: Props) {
   const [unlockState, setUnlockState] = useState<UnlockState>("inRange");
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -55,7 +55,9 @@ export function HomeScreen({ navigation }: Props) {
       <View style={styles.header}>
         <View>
           <Text style={styles.eyebrow}>GOOD MORNING</Text>
-          <Text style={styles.title}>Mina</Text>
+          <Text style={styles.title}>
+            {route.params.user.fullName.trim().split(/\s+/)[0] || route.params.user.email}
+          </Text>
         </View>
         <Pressable style={styles.bluetoothChip} onPress={() => setUnlockState((state) => state === "bluetoothOff" ? "inRange" : "bluetoothOff")} onLongPress={() => setUnlockState("noInternet")}><View style={[styles.statusDot, unlockState === "bluetoothOff" && styles.statusDotOff]} /><Text style={styles.bluetoothText}>{unlockState === "bluetoothOff" ? "Bluetooth off" : "Bluetooth on"}</Text></Pressable>
       </View>

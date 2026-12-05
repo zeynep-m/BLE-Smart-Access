@@ -14,11 +14,11 @@ Remove a stand-in as soon as the real component exists; the contracts in `contra
 
 ```sh
 pip install -r services/security/requirements-dev.txt
-python -m pytest tests/integration/ce_access_flow        # 8 end-to-end tests
+python -m pytest tests/integration/ce_access_flow        # 13 end-to-end tests
 python tests/integration/ce_access_flow/demo.py          # narrated walkthrough
 python tests/integration/ce_access_flow/trace.py         # one random scenario, every step and value
 python tests/integration/ce_access_flow/trace.py 10      # ten scenarios + summary
 python tests/integration/ce_access_flow/trace.py seed=16 # replay a scenario exactly
 ```
 
-`trace.py` shows, for each scenario: the door advertisement, the app's request, the backend's database reads, the internal call to the CE service with the full context, every policy check with its value, the issuance insert, the 104 credential bytes field by field, every door check with its value, the flash record, and the background sync (revocation list and log upload) down to the `access_events` insert.
+`trace.py` shows, for each scenario: the door advertisement, the app's request, the backend's database reads, the internal call to the CE service with the full context, every policy check with its value, the issuance insert, the 80 credential bytes field by field, every door check with its value, the flash record, and the background sync (revocation list and log upload) down to the `access_events` insert.
