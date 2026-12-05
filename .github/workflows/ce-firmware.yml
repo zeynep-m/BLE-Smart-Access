@@ -1,0 +1,37 @@
+# CE firmware core: the C verifier must agree with the Python reference (needs the security service from CE-T7).
+name: ce-firmware
+
+on:
+  pull_request:
+    paths:
+      - "firmware/esp32-c3/components/ce_verify/**"
+      - "firmware/esp32-c3/host_test/**"
+      - "services/security/ce_security/protocol/**"
+      - "services/security/ce_security/sim/**"
+      - "services/security/tools/**"
+      - ".github/workflows/ce-firmware.yml"
+  push:
+    branches: [main]
+    paths:
+      - "firmware/esp32-c3/components/ce_verify/**"
+      - "firmware/esp32-c3/host_test/**"
+      - "services/security/ce_security/protocol/**"
+      - "services/security/ce_security/sim/**"
+      - "services/security/tools/**"
+
+jobs:
+  firmware-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r services/security/requirements.txt
+      - name: Test vectors are up to date
+        run: |
+          python services/security/tools/gen_test_vectors.py
+          git diff --exit-code firmware/esp32-c3/host_test/test_vectors.h
+      - run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: C core agrees with the Python reference
+        run: make -C firmware/esp32-c3/host_test

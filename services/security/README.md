@@ -20,7 +20,7 @@ The service never connects to PostgreSQL: the backend sends the rows it needs an
 cd services/security
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
-python -m pytest                                         # 74 tests
+python -m pytest                                         # 112 tests (incl. 17 MitM: docs/architecture/ce-mitm-tests.md)
 ```
 
 ## Run locally

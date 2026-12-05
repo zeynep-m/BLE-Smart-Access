@@ -28,6 +28,7 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
   const doorId = randomUUID();
   const deviceId = randomUUID();
   const ble = 3_200_000_000 + (Number.parseInt(tag, 16) % 100_000_000);
+  const doorEvent = randomUUID();
   const credential = randomUUID();
   const seqs = {};
   const t = (min) => new Date(Date.UTC(2026, 10, 29, 10, min)).toISOString();
@@ -65,8 +66,8 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
     await pool.query(
       `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, credential_ref, decision, reason_code,
          occurred_at_device, rssi_dbm, offline_review_required)
-       VALUES (gen_random_uuid(), $1, $2, 1, $3, $4, 'granted', 'OK', $5, -61, false)`,
-      [doorId, deviceId, memberId, credential, t(3)],
+       VALUES ($6, $1, $2, 1, $3, $4, 'granted', 'OK', $5, -61, false)`,
+      [doorId, deviceId, memberId, credential, t(3), doorEvent],
     );
     await decision("other", otherId, doorId, "denied", "NO_PERMISSION", 4);
     await decision("unknownDoor", memberId, null, "denied", "DOOR_UNKNOWN", 5);
@@ -109,7 +110,7 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
   test("admin list mixes decisions and door events, newest first, in the AccessLog shape", async () => {
     const res = await get(`/api/v1/access-logs?userId=${memberId}`);
     assert.equal(res.status, 200);
-    assert.deepEqual(ids(res.body), [`dec-${seqs.unknownDoor}`, `door-${ble}-1`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
+    assert.deepEqual(ids(res.body), [`dec-${seqs.unknownDoor}`, `evt-${doorEvent}`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
     const granted = res.body.data[2];
     assert.deepEqual(granted, {
       id: `dec-${seqs.granted}`, occurredAt: t(2), receivedAt: granted.receivedAt, userId: memberId, userName: "Log Member",
@@ -126,9 +127,9 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
   test("filters work across both sources, and paging crosses from one source to the other", async () => {
     const q = `/api/v1/access-logs?doorId=${doorId}`;
     assert.deepEqual(ids((await get(`${q}&source=issuance`)).body), [`dec-${seqs.other}`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
-    assert.deepEqual(ids((await get(`${q}&source=device`)).body), [`door-${ble}-1`]);
-    assert.deepEqual(ids((await get(`${q}&decision=GRANTED`)).body), [`door-${ble}-1`, `dec-${seqs.granted}`]);
-    assert.deepEqual(ids((await get(`${q}&from=${t(2)}&to=${t(4)}`)).body), [`door-${ble}-1`, `dec-${seqs.granted}`]);
+    assert.deepEqual(ids((await get(`${q}&source=device`)).body), [`evt-${doorEvent}`]);
+    assert.deepEqual(ids((await get(`${q}&decision=GRANTED`)).body), [`evt-${doorEvent}`, `dec-${seqs.granted}`]);
+    assert.deepEqual(ids((await get(`${q}&from=${t(2)}&to=${t(4)}`)).body), [`evt-${doorEvent}`, `dec-${seqs.granted}`]);
     assert.deepEqual(ids((await get(`${q}&reviewStatus=pending`)).body), []);
     assert.deepEqual(ids((await get(`${q}&minRiskScore=0`)).body), [], "decisions have no risk score");
     const seen = [];
@@ -138,7 +139,7 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
       seen.push(...ids(page));
       cursor = page.page.nextCursor;
     } while (cursor);
-    assert.deepEqual(seen, [`dec-${seqs.other}`, `door-${ble}-1`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
+    assert.deepEqual(seen, [`dec-${seqs.other}`, `evt-${doorEvent}`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
   });
 
   test("get one decision by dec-<n>; unknown ones give 404", async () => {
@@ -146,18 +147,18 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
     assert.equal(one.status, 200);
     assert.deepEqual([one.body.id, one.body.reasonCode, one.body.rssi], [`dec-${seqs.denied}`, "OUTSIDE_SCHEDULE", -70]);
     assert.equal((await get("/api/v1/access-logs/dec-999999999999")).status, 404);
-    assert.equal((await get(`/api/v1/access-logs/door-${ble}-1`)).body.source, "device");
+    assert.equal((await get(`/api/v1/access-logs/evt-${doorEvent}`)).body.source, "device");
   });
 
   test("GET /me/access-logs: any signed-in user, only their own entries, no admin fields", async () => {
     assert.equal((await get("/api/v1/me/access-logs", null)).status, 401);
     const mine = await get("/api/v1/me/access-logs", memberToken);
     assert.equal(mine.status, 200);
-    assert.deepEqual(ids(mine.body), [`dec-${seqs.unknownDoor}`, `door-${ble}-1`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
+    assert.deepEqual(ids(mine.body), [`dec-${seqs.unknownDoor}`, `evt-${doorEvent}`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
     assert.ok(mine.body.data.every((l) => l.userId === memberId && l.riskScore === null && l.reviewedBy === null));
     assert.deepEqual(ids((await get("/api/v1/me/access-logs", otherToken)).body), [`dec-${seqs.other}`]);
     assert.deepEqual(ids((await get(`/api/v1/me/access-logs?limit=2&from=${t(2)}`, memberToken)).body),
-      [`dec-${seqs.unknownDoor}`, `door-${ble}-1`]);
+      [`dec-${seqs.unknownDoor}`, `evt-${doorEvent}`]);
     // Only time and paging filters; a userId in the query is ignored, so nobody can read someone else's history.
     assert.deepEqual(ids((await get(`/api/v1/me/access-logs?userId=${otherId}`, memberToken)).body), ids(mine.body));
     assert.equal((await get("/api/v1/me/access-logs?limit=0", memberToken)).status, 400);

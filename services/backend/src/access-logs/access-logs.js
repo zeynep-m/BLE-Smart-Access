@@ -1,21 +1,24 @@
 // Access logs (SW-T4 /access-logs and /me/access-logs), read-only.
 // Two sources in one list, newest first:
-//   device:   access_events, door events uploaded by the door (SW-T35), id `door-<bleDoorId>-<seq>`;
+//   device:   access_events, door events uploaded by the door (SW-T35), id `evt-<event_id>`;
 //   issuance: access_decisions, every POST /access/credentials decision (SW-T13), id `dec-<n>`.
+// event_id is CE's uuid5("<device_id>:<seq>"), unique even when a door's device is replaced and its sequence
+// starts again (review of PR #36); the door's own counter stays in `seq`.
 // riskScore is the latest score of a door event from risk_scores (SW-T33); issuance rows have none.
 import { ApiError, notFound } from "../auth/errors.js";
 import { sendError, sendJson } from "../auth/http.js";
 import { requireAuth } from "../auth/middleware.js";
 import { iso, params } from "../lib/db.js";
-import { encodeCursor, readQuery } from "../lib/query.js";
+import { cursorTime, encodeCursor, isUuid, readQuery } from "../lib/query.js";
 
-const DOOR_LOG_ID = /^door-([0-9]{1,10})-([0-9]{1,19})$/;
+const DOOR_LOG_ID = /^evt-([0-9a-f-]{36})$/;
 const DECISION_LOG_ID = /^dec-([0-9]{1,19})$/;
 
 // One row shape for both sources, alias `l`. `event_id` is the row's UUID (event_id or decision_id),
 // so keyset cursors and the live stream work the same for both.
 export const LOG_SELECT = `
-  SELECT l.*, (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
+  SELECT l.*, ${cursorTime("l.occurred_at_device")} AS cursor_time,
+         (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
   FROM (
     SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
            e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
@@ -64,7 +67,7 @@ export function toApiLog(row) {
     };
   }
   return {
-    id: `door-${row.door_ble_id}-${row.device_sequence}`,
+    id: `evt-${row.event_id}`,
     occurredAt: iso(row.occurred_at_device),
     receivedAt: iso(row.received_at_server),
     userId: row.user_id,
@@ -84,7 +87,12 @@ export function toApiLog(row) {
   };
 }
 
-export const isLogId = (value) => DOOR_LOG_ID.test(value) || DECISION_LOG_ID.test(value);
+const eventIdOf = (value) => {
+  const match = DOOR_LOG_ID.exec(value);
+  return match && isUuid(match[1]) ? match[1] : null;
+};
+
+export const isLogId = (value) => eventIdOf(value) !== null || DECISION_LOG_ID.test(value);
 
 // filters: { from, to, userId, doorId, decision, source, reviewStatus, minRiskScore } (null = no filter)
 async function listLogs(pool, q) {
@@ -114,7 +122,7 @@ async function listLogs(pool, q) {
     data: page.map(toApiLog),
     page: {
       limit: q.limit,
-      nextCursor: rows.length > q.limit ? encodeCursor(last.occurred_at_device, last.event_id) : null,
+      nextCursor: rows.length > q.limit ? encodeCursor(last.cursor_time, last.event_id) : null,
     },
   };
 }
@@ -136,15 +144,11 @@ export function createAccessLogHandlers({ pool }) {
     },
 
     async get({ id }) {
-      const door = DOOR_LOG_ID.exec(id);
+      const eventId = eventIdOf(id);
       const decision = DECISION_LOG_ID.exec(id);
-      if (!door && !decision) throw notFound("Log entry not found");
-      const { rows } = door
-        ? await pool.query(
-            `${LOG_SELECT} WHERE l.source = 'device' AND (to_jsonb(d) -> 'ble_id')::bigint = $1 AND l.device_sequence = $2
-             ORDER BY l.received_at_server DESC LIMIT 1`,
-            [door[1], door[2]],
-          )
+      if (!eventId && !decision) throw notFound("Log entry not found");
+      const { rows } = eventId
+        ? await pool.query(`${LOG_SELECT} WHERE l.source = 'device' AND l.event_id = $1`, [eventId])
         : await pool.query(`${LOG_SELECT} WHERE l.source = 'issuance' AND l.decision_seq = $1`, [decision[1]]);
       if (!rows[0]) throw notFound("Log entry not found");
       return { body: toApiLog(rows[0]) };

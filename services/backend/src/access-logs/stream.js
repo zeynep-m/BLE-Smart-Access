@@ -81,7 +81,7 @@ export function createLogStream({
     return row && {
       doorId: row.door_id,
       event: "risk-update",
-      data: { logId: `door-${row.door_ble_id}-${row.device_sequence}`, riskScore: row.score == null ? null : Number(row.score) },
+      data: { logId: `evt-${eventId}`, riskScore: row.score == null ? null : Number(row.score) },
     };
   }
 

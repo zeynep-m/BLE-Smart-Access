@@ -16,7 +16,8 @@ export const MAX_BODY_BYTES = 256 * 1024; // 200 records; other routes keep 16 K
 export const WRITE_LIMIT = { max: 60, windowMs: 60_000 }; // per service client
 const LABELS = ["normal", "suspicious", "anomalous"];
 const FIELDS = ["logId", "score", "label", "topFactors", "scoredAt", "modelVersion"];
-const DOOR_LOG_ID = /^door-([0-9]{1,10})-([0-9]{1,19})$/;
+// Door events are `evt-<access_events.event_id>` (review of PR #36: bleId + seq repeats after a device replacement).
+const DOOR_LOG_ID = /^evt-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 export function createClientRateLimiter({ max, windowMs }, now = () => Date.now()) {
@@ -115,18 +116,14 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
     // Returns { stored, rejected }.
     async store(scores, clientId) {
       // Map API log ids to access_events. Only door events exist so far; dec-<n> comes with access_decisions.
-      const parsed = scores.map((s) => DOOR_LOG_ID.exec(s.logId));
-      const lookup = [...new Set(scores.filter((_, i) => parsed[i]).map((s) => s.logId))];
+      const lookup = [...new Set(scores.map((s) => s.logId).filter((id) => DOOR_LOG_ID.test(id)))];
       const eventOf = new Map();
       if (lookup.length) {
-        const parts = lookup.map((id) => DOOR_LOG_ID.exec(id));
         const { rows } = await pool.query(
-          `SELECT DISTINCT ON (x.log_id) x.log_id, e.event_id
-           FROM unnest($1::text[], $2::bigint[], $3::bigint[]) AS x(log_id, ble_id, seq)
-           JOIN doors d ON (to_jsonb(d) -> 'ble_id')::bigint = x.ble_id
-           JOIN access_events e ON e.door_id = d.door_id AND e.device_sequence = x.seq
-           ORDER BY x.log_id, e.received_at_server DESC`,
-          [lookup, parts.map((m) => m[1]), parts.map((m) => m[2])],
+          `SELECT x.log_id, e.event_id
+           FROM unnest($1::text[], $2::uuid[]) AS x(log_id, event_id)
+           JOIN access_events e ON e.event_id = x.event_id`,
+          [lookup, lookup.map((id) => DOOR_LOG_ID.exec(id)[1])],
         );
         for (const row of rows) eventOf.set(row.log_id, row.event_id);
       }
