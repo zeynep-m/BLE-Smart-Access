@@ -186,16 +186,21 @@ export function createDeviceHandlers({ pool, ce, limitRevocations = createDoorRa
       // once every credential issued before the revoke has expired (LIVE_CREDENTIAL_WINDOW): until then a
       // credential from the old grant could still open the door, e.g. outside a more restrictive new schedule.
       // `live` = changed so recently that such a credential may still work.
+      // Review of PR #36: a grant narrowed in place (PATCH, access_grants.restricted_at) lists its user for the
+      // same LIVE_CREDENTIAL_WINDOW, so a credential issued under the old rules is refused once the door syncs.
       const { rows } = await pool.query(
         `SELECT ble_id, changed_at > now() - $3::interval AS live FROM (
            SELECT u.ble_id, u.user_id, u.account_status,
                   max(GREATEST(
                     CASE WHEN u.account_status <> 'active' THEN u.updated_at END,
-                    CASE WHEN g.grant_status = 'revoked' THEN g.revoked_at END)) AS changed_at
+                    CASE WHEN g.grant_status = 'revoked' THEN g.revoked_at END,
+                    CASE WHEN g.grant_status = 'active' AND g.restricted_at > now() - $3::interval
+                         THEN g.restricted_at END)) AS changed_at
            FROM access_grants g JOIN users u ON u.user_id = g.user_id
            WHERE g.door_id = $1
              AND ((u.account_status <> 'active' AND u.updated_at > now() - $2::interval)
-               OR (g.grant_status = 'revoked' AND g.revoked_at > now() - $2::interval))
+               OR (g.grant_status = 'revoked' AND g.revoked_at > now() - $2::interval)
+               OR (g.grant_status = 'active' AND g.restricted_at > now() - $3::interval))
            GROUP BY 1, 2, 3
          ) recent
          WHERE ble_id IS NOT NULL

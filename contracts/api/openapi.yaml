@@ -46,6 +46,10 @@ info:
       replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
     - Review of PR #36: `Schedule` is stored exactly as sent and read by the CE policy engine in this shape;
       `endTime` before `startTime` is an overnight window, `startTime` equal to `endTime` is rejected.
+    - Review of PR #36: `PATCH /permissions/{id}` that narrows a permission (later `validFrom`, earlier or new
+      `validUntil`, or a schedule that is not 24/7 any more) revokes the user's open credentials for that door and
+      bumps the door's policy version, like a revoke. Widening changes leave them alone. The door's revocation
+      list then carries the user for 90 s (see the revocations route).
     - Review of PR #52: the live log stream checks the token before every event (and every 10 s), ends with
       `session-ended` on expiry or revoked access, sends `resync` and closes when the database listener drops
       (503 until it is back), and documents how the dashboard reconnects with a fresh token.
@@ -727,6 +731,10 @@ paths:
     patch:
       tags: [Permissions]
       summary: Change schedule or validity (admin)
+      description: |
+        A change that narrows the permission (later `validFrom`, earlier or new `validUntil`, a schedule that is
+        not 24/7 any more) revokes the user's open credentials for this door and gives the door a new revocation
+        list version, so credentials issued under the old rules stop working once the door syncs.
       requestBody:
         required: true
         content:
@@ -1086,7 +1094,8 @@ paths:
         The window is short because a credential works for at most 60 s and revoked users get no new ones.
         A user who is active again and holds a grant on this door that is valid now is left out (re-grant), but
         only 90 s after the change: until then a credential from the old grant (60 s at the door) could still
-        open it, e.g. outside a more restrictive new schedule.
+        open it, e.g. outside a more restrictive new schedule. A user whose grant here was narrowed in place
+        (`PATCH /permissions`) is listed for the same 90 s, so credentials issued under the old rules stop working.
         No user whose credential may still work is ever left out: with more than 256 users the newest 256 are
         signed only if everyone left out changed more than 90 s ago; otherwise the backend answers 503
         `REVOCATION_LIST_TOO_LARGE` and signs nothing. The door keeps its old list and counts as offline after
