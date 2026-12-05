@@ -331,10 +331,11 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
       assert.deepEqual(list.userIds, [userBle.a]);
     });
 
-    // Review of PR #38: a user who got access back must not stay blocked by the door.
-    test("a re-granted active user is left out; a disabled user or a grant that is not valid yet is not", async () => {
-      await pool.query("UPDATE access_grants SET revoked_at = now() WHERE user_id = $1", [userA]);
-      await pool.query("UPDATE users SET updated_at = now() WHERE user_id = $1", [userB]);
+    // Review of PR #38: a user who got access back must not stay blocked by the door, but only once no
+    // credential from before the revoke can work any more (90 s; second review of #38).
+    test("a re-granted active user is left out after 90 s; a disabled user or a grant that is not valid yet is not", async () => {
+      await pool.query("UPDATE access_grants SET revoked_at = now() - interval '2 minutes' WHERE user_id = $1", [userA]);
+      await pool.query("UPDATE users SET updated_at = now() - interval '2 minutes' WHERE user_id = $1", [userB]);
       const regrantA = randomUUID();
       const regrantB = randomUUID();
       try {
@@ -352,7 +353,8 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
         list = JSON.parse(await (await fetchList()).text());
         assert.deepEqual(list.userIds, [userBle.a, userBle.b].sort((x, y) => x - y));
 
-        // B enabled again with a valid grant: off the list too.
+        // B enabled again with a valid grant: off the list. (Re-enabling an account does not change what the
+        // grant allows, so a credential from before is no more than B may do now.)
         await pool.query("UPDATE users SET account_status = 'active', updated_at = now() WHERE user_id = $1", [userB]);
         list = JSON.parse(await (await fetchList()).text());
         assert.deepEqual(list.userIds, [userBle.a]);
@@ -362,8 +364,34 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
       }
     });
 
-    // Review of PR #38: never cut the list. More than 256 users is a 503; the door keeps its old list.
-    test("256 users are signed; 257 give 503 and nothing is signed", async () => {
+    // Second review of PR #38: revoke, then at once a re-grant with a more restrictive schedule. A credential
+    // issued under the old grant may still work for up to 60 s, so the user must stay on the list until then.
+    test("revoke followed at once by a restrictive re-grant: listed until the old credentials expired", async () => {
+      await pool.query("UPDATE users SET updated_at = now() - interval '1 day' WHERE user_id = $1", [userB]);
+      await pool.query("UPDATE access_grants SET revoked_at = now() WHERE user_id = $1", [userA]);
+      const regrant = randomUUID();
+      try {
+        await pool.query(
+          `INSERT INTO access_grants (grant_id, user_id, door_id, access_role, valid_from, granted_by_user_id, schedule_rule)
+           VALUES ($1, $2, $3, 'member', now(), $4, '{"days":["SUN"],"startTime":"03:00","endTime":"03:05"}')`,
+          [regrant, userA, doorId, adminId],
+        );
+        let list = JSON.parse(await (await fetchList()).text());
+        assert.deepEqual(list.userIds, [userBle.a], "just revoked: an old credential could still open the door");
+        await pool.query("UPDATE access_grants SET revoked_at = now() - interval '80 seconds' WHERE user_id = $1 AND grant_id <> $2", [userA, regrant]);
+        list = JSON.parse(await (await fetchList()).text());
+        assert.deepEqual(list.userIds, [userBle.a], "80 s: still inside the 60 s + 30 s margin");
+        await pool.query("UPDATE access_grants SET revoked_at = now() - interval '100 seconds' WHERE user_id = $1 AND grant_id <> $2", [userA, regrant]);
+        list = JSON.parse(await (await fetchList()).text());
+        assert.deepEqual(list.userIds, [], "every credential from the old grant has expired; the new grant applies");
+      } finally {
+        await pool.query("DELETE FROM access_grants WHERE grant_id = $1", [regrant]);
+      }
+    });
+
+    // Review of PR #38: never leave out a user whose credential may still work. More than 256 such users is a
+    // 503; the door keeps its old list.
+    test("256 users are signed; 257 revoked just now give 503; older ones may be left out", async () => {
       await pool.query("UPDATE access_grants SET revoked_at = now() - interval '1 day' WHERE user_id = $1", [userA]);
       await pool.query("UPDATE users SET updated_at = now() - interval '1 day' WHERE user_id = $1", [userB]);
       const many = Array.from({ length: 257 }, () => randomUUID());
@@ -398,6 +426,16 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
         assert.equal(over.status, 503);
         assert.equal((await over.json()).error.code, "REVOCATION_LIST_TOO_LARGE");
         assert.equal(ce.calls.filter((c) => c === "sign").length, signs, "a cut list is never signed");
+
+        // The same 257 revoked 2 minutes ago, plus A just now: every credential of the 257 has expired, so the
+        // newest 256 (with A) are signed. Leaving out the oldest cannot let anyone in (second review of #38).
+        await pool.query("UPDATE access_grants SET revoked_at = now() - interval '2 minutes' WHERE user_id = ANY($1)", [many]);
+        await pool.query("UPDATE access_grants SET revoked_at = now() WHERE user_id = $1", [userA]);
+        const trimmed = await fetchList();
+        assert.equal(trimmed.status, 200);
+        const ids = JSON.parse(await trimmed.text()).userIds;
+        assert.equal(ids.length, 256);
+        assert.ok(ids.includes(userBle.a), "the user revoked just now is on the list");
       } finally {
         await pool.query("DELETE FROM access_grants WHERE user_id = ANY($1)", [many]);
         await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [many]);
