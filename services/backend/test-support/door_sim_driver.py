@@ -9,6 +9,7 @@ simulated so a test can let challenges rotate or the door go offline without wai
     {"op": "present", "blob": "<base64url>", "rssi": -60}   -> {"ok": true, "reason": "OK", "offline": false}
     {"op": "sync"}                            -> {"ok": true, "reason": null, "revokedUserIds": [..]}
     {"op": "advance", "ms": 61000}            -> {"offline": false}
+    {"op": "reboot"}                          -> {"bootId": 2}   (power cut: same storage, new boot, queue kept)
 
 Run with PYTHONPATH=services/security.
 """
@@ -68,6 +69,10 @@ def main() -> None:
             r = door.sync(transport)
             out = {"ok": r["ok"], "reason": r.get("reason"), "error": r.get("error"),
                    "revokedUserIds": sorted(door.revoked), "offlineMode": door.offline_mode}
+        elif op == "reboot":
+            door = DoorSimulator(door.door_ble_id, door.door_key, door.storage_dir, clock,
+                                 offline_mode=door.offline_mode)
+            out = {"bootId": door.boot_id}
         elif op == "advance":
             clock.advance(int(cmd["ms"]))
             out = {"offline": door.is_offline()}
