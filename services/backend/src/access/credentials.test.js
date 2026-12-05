@@ -311,6 +311,20 @@ describe("POST /api/v1/access/credentials (PostgreSQL)", { skip: !url && "TEST_D
         r.credential.expires_at = shift(r.credential.issued_at, -1000);
         r.issuance.expires_at = r.credential.expires_at;
       },
+      // Second review of #61: expiry already in the past, and blob TTL / issuedAt against the returned times.
+      "expired a second ago (issued 61 s ago, inside the clock skew)": (r, raw) => {
+        for (const o of [r.credential, r.issuance]) {
+          o.issued_at = shift(o.issued_at, -61_000);
+          o.expires_at = shift(o.expires_at, -61_000);
+        }
+        reblob(r, raw, (b) => b.writeUInt32BE(Math.floor(Date.parse(r.issuance.issued_at) / 1000), 42));
+      },
+      "blob ttl 30 s, times say 60 s": (r, raw) => reblob(r, raw, (b) => b.writeUInt16BE(30, 46)),
+      "times say 90 s, blob ttl 60 s": (r) => {
+        r.credential.expires_at = shift(r.credential.expires_at, 30_000);
+        r.issuance.expires_at = r.credential.expires_at;
+      },
+      "blob issuedAt one second later than issued_at": (r, raw) => reblob(r, raw, (b) => b.writeUInt32BE(b.readUInt32BE(42) + 1, 42)),
       "issued ten minutes ago": (r, raw) => {
         for (const o of [r.credential, r.issuance]) {
           o.issued_at = shift(o.issued_at, -600_000);

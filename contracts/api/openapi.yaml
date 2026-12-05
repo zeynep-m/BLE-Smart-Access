@@ -31,6 +31,8 @@ info:
     - Review of PR #61: `POST /risk/scores` accepts `dec-<n>` as well as `evt-<eventId>`, so issuance entries carry
       a `riskScore` once CE scores them (`minRiskScore` and `GET /risk/scores` include them).
     - Review of PR #61: an unknown door `bleId` is answered `DOOR_UNKNOWN` (as for an unknown UUID).
+    - Second review of PR #61: a GRANTED credential from CE that has already expired, or whose blob issuedAt/TTL
+      differ from `issuedAt`/`expiresAt`, is never stored or sent (`503`, CE is not trusted on it).
     - `CredentialRequest.deviceChallenge` comes from the challenge characteristic (ADR-0004), not the advertisement.
     - `GET /me/access-logs` is implemented: the caller's own entries, both sources; `riskScore` and `reviewedBy` are null.
 

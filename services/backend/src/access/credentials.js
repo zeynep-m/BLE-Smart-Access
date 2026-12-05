@@ -151,6 +151,8 @@ export function grantedProblem(result, { userId, doorId, challenge, context, now
   if (Date.parse(c.issued_at) !== issued || Date.parse(c.expires_at) !== expires) return "credential and issuance times differ";
   if (!(expires > issued && expires - issued <= MAX_TTL_MS)) return "lifetime";
   if (Math.abs(issued - now) > MAX_CLOCK_SKEW_MS) return "issued_at far from now";
+  // Second review of #61: a credential that has already expired is never stored or sent.
+  if (expires <= now) return "already expired";
   // The 80-byte credential itself (contracts/credentials): what the door will check must be this request.
   const raw = Buffer.from(c.blob, "base64url");
   if (raw.length !== 80 || raw[0] !== 1 || raw[1] !== 0) return "blob version";
@@ -158,9 +160,12 @@ export function grantedProblem(result, { userId, doorId, challenge, context, now
   if (raw.readUInt32BE(6) !== context.door?.ble_id) return "blob door bleId";
   if (!raw.subarray(10, 26).equals(challengeBytes)) return "blob challenge";
   if (raw.subarray(26, 42).toString("hex") !== c.credential_id) return "blob nonce";
-  if (Math.abs(raw.readUInt32BE(42) - Math.floor(issued / 1000)) > 1) return "blob issuedAt";
+  // Second review of #61: the blob's issuedAt and TTL must say exactly what the returned times say (CE writes
+  // issuedAt = whole seconds of issued_at and expires_at = issued_at + TTL), so the door and the app agree.
+  if (raw.readUInt32BE(42) !== Math.floor(issued / 1000)) return "blob issuedAt";
   const ttl = raw.readUInt16BE(46);
   if (ttl < 1 || ttl * 1000 > MAX_TTL_MS) return "blob ttl";
+  if (ttl * 1000 !== expires - issued) return "blob ttl differs from expires_at - issued_at";
   return null;
 }
 
@@ -251,6 +256,8 @@ export function createCredentialHandlers({ pool, ce, log = console }) {
           if (!(await policyUnchanged(client, { userId, doorId, context, matchedGrantId: result.matched_grant_id }))) {
             return false;
           }
+          // The locks above can wait for an admin change; a credential that expired meanwhile is not stored.
+          if (Date.parse(i.expires_at) <= Date.now()) return false;
           await client.query(
             `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
                expires_at, credential_status, policy_version, key_id)
