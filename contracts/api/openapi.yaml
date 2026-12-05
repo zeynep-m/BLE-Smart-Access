@@ -70,8 +70,10 @@ info:
       `session-ended` on expiry or revoked access, sends `resync` and closes when the database listener drops
       (503 until it is back), and documents how the dashboard reconnects with a fresh token.
     - Second review of PR #52: stream events carry a change id (SSE `id:`); reconnecting with `since` (or
-      `Last-Event-ID`) replays every change after it in write order, so late door uploads and new scores for
+      `Last-Event-ID`) replays every change after it in commit order, so late door uploads and new scores for
       old logs are not missed. A row that cannot be loaded ends every stream with `resync` `EVENT_LOAD_FAILED`.
+    - Third review of PR #52: change ids are assigned at commit, in commit order, so a transaction that stays
+      open long cannot be skipped by `since`; replayed logs pass the same per-event token check as live ones.
     - Review of PR #50: `POST /risk/scores` never lets an older score replace a newer one for the same
       (`logId`, `modelVersion`): a record whose `scoredAt` is before the stored one is rejected as `STALE_SCORE`
       (the same `scoredAt` again is an idempotent retry). Cursors and date-time filters that are not valid
@@ -1017,8 +1019,9 @@ paths:
         3. Open a new EventSource with the new token and `since=<id of the last event received>`; on 503
            (listener still down) wait `Retry-After` seconds.
         4. After `ready`, the stream first replays every change after `since` (door logs uploaded late and
-           scores for older logs included), then goes on live. Replay is at least once (changes from the 30 s
-           before `since` may come again): merge by log `id`, and place each log by its `occurredAt`.
+           scores for older logs included), then goes on live. Change ids follow commit order, so a change that
+           commits later always has a higher id. Merge by log `id` (a change committed during the replay can come
+           twice), and place each log by its `occurredAt`. Replayed logs pass the same token check as live ones.
         5. With no `since` (first load), or after `reload`: open the stream first, then load `GET /access-logs`,
            and merge both by log `id`.
       parameters:

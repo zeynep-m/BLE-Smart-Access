@@ -16,11 +16,13 @@
 //   the listener is back. If a notified row cannot be loaded, every stream gets `resync` too (no event is
 //   dropped silently).
 // - Recovery (second review of #52): access-log and risk-update events carry the SSE `id:` of their row in
-//   live_log_changes (migration 0009), which grows in write order. Reconnecting with ?since=<last id> (or the
-//   Last-Event-ID header) replays every change after it, so logs uploaded late with an old occurred time and
-//   new scores for old logs are not missed. Replay is at least once (changes from the 30 s before the cursor
-//   are sent again, for transactions that committed out of order): the dashboard merges by log id. A cursor
-//   older than the retention (24 h), or a gap of more than `replayLimit` changes, gets `reload` instead.
+//   live_log_changes (migration 0009). Reconnecting with ?since=<last id> (or the Last-Event-ID header) replays
+//   every change after it, so logs uploaded late with an old occurred time and new scores for old logs are not
+//   missed. A cursor older than the retention (24 h), or a gap of more than `replayLimit` changes, gets
+//   `reload` instead.
+// - Third review of #52: change ids are given out at commit, in commit order (deferred trigger + one advisory
+//   lock, migration 0009), so a transaction that stays open long cannot get an id below one already delivered.
+//   Replayed events pass the same per-event token check as live ones.
 // - At token expiry the stream sends `session-ended` and closes. EventSource would retry with the same,
 //   expired URL (401), so the dashboard must close it, refresh the token and open a new stream itself.
 import { ApiError, tokenInvalid } from "../auth/errors.js";
@@ -94,7 +96,6 @@ export function createLogStream({
   maxClients = 100,
   maxPerUser = 5,
   replayLimit = 1000,
-  replayOverlapSeconds = 30,
   retentionMs = 24 * 60 * 60 * 1000,
   log = console,
   now = () => Date.now(),
@@ -182,16 +183,16 @@ export function createLogStream({
       [retentionMs / 1000]).catch((error) => log.error("live log changes could not be pruned", error.message));
   }
 
-  // Sends every change after `since` (and the overlap before it) to one stream, oldest first.
+  // Sends every change after `since` to one stream, oldest first. Ids are in commit order (migration 0009),
+  // so nothing committed later can have an id at or below `since`.
   async function replay(client, since) {
     const { rows } = await pool.query(
-      `WITH cursor AS (SELECT changed_at FROM live_log_changes WHERE change_id = $1)
-       SELECT c.change_id, c.kind, c.ref_id
-       FROM live_log_changes c, cursor
-       WHERE c.change_id > $1 OR c.changed_at >= cursor.changed_at - make_interval(secs => $2)
+      `WITH cursor AS (SELECT 1 FROM live_log_changes WHERE change_id = $1)
+       SELECT c.change_id, c.kind, c.ref_id FROM live_log_changes c
+       WHERE c.change_id > $1 AND EXISTS (SELECT 1 FROM cursor)
        UNION ALL SELECT NULL, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM cursor)
-       ORDER BY 1 NULLS FIRST LIMIT $3`, // change_id is a bigint: pg returns it as a string
-      [since, replayOverlapSeconds, replayLimit + 1],
+       ORDER BY 1 NULLS FIRST LIMIT $2`, // change_id is a bigint: pg returns it as a string
+      [since, replayLimit + 1],
     );
     if (rows[0]?.change_id == null) return "CURSOR_EXPIRED"; // pruned, or never existed
     if (rows.length > replayLimit) return "TOO_MANY_CHANGES";
@@ -205,9 +206,10 @@ export function createLogStream({
     for (const row of latest.values()) {
       if (!clients.has(client)) return null;
       const message = await load(row.kind, row.ref_id);
-      if (message && (!client.doorId || client.doorId === message.doorId)) {
-        client.response.write(sse(message.event, message.data, row.change_id));
-      }
+      if (!message || (client.doorId && client.doorId !== message.doorId)) continue;
+      // Same check as a live event: a revoked or expired token ends the stream before the next replayed log.
+      if (!(await stillAllowed(client))) return null;
+      client.response.write(sse(message.event, message.data, row.change_id));
     }
     client.replayed = new Set(rows.map((row) => row.change_id));
     return null;
