@@ -11,6 +11,8 @@ import { createAuth } from "./auth/index.js";
 import { createJwtKeys, generateTestKey } from "./auth/jwt.js";
 import { hashPassword } from "./auth/passwords.js";
 import { createPgAuthStore } from "./auth/pg-store.js";
+import { createPgUserStore } from "./users/pg-store.js";
+import { createUserService } from "./users/service.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const PASSWORD = "correct horse battery";
@@ -25,6 +27,7 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
   const adminId = randomUUID();
   const memberId = randomUUID();
   const doorIds = [];
+  const extraUserIds = [];
   const deviceRef = (n) => `ACD-${String((Number.parseInt(tag, 16) % 8000) + 1000 + n).padStart(4, "0")}`;
 
   async function call(method, path, { body, as = token } = {}) {
@@ -74,7 +77,7 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
     await pool.query("DELETE FROM doors WHERE door_id = ANY($1)", [doorIds]);
     await pool.query("DELETE FROM admin_audit_events WHERE actor_user_id = $1", [adminId]);
     await pool.query("DELETE FROM refresh_tokens WHERE user_id = ANY($1)", [[adminId, memberId]]);
-    await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [[adminId, memberId]]);
+    await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [[adminId, memberId, ...extraUserIds]]);
     server.close();
     await pool.end();
   });
@@ -246,9 +249,13 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
         `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
            expires_at, policy_version, key_id) VALUES ($1, $2, $3, $4, '\\x00', now(), now() + interval '1 minute', 1, 'k')`,
         [credentialId, memberId, doorId, deviceId]);
+      const version = async () =>
+        Number((await pool.query("SELECT policy_version FROM door_devices WHERE device_id = $1", [deviceId])).rows[0].policy_version);
+      const before = await version();
       assert.equal((await call("DELETE", `/api/v1/permissions/${permission.id}`)).status, 204);
       const { rows } = await pool.query("SELECT credential_status FROM credential_issuances WHERE credential_id = $1", [credentialId]);
       assert.equal(rows[0].credential_status, "revoked");
+      assert.equal(await version(), before + 1, "door gets a new revocation-list version");
       assert.equal((await call("GET", `/api/v1/permissions/${permission.id}`)).status, 404);
       assert.equal((await call("DELETE", `/api/v1/permissions/${permission.id}`)).status, 404);
       const again = await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId } });
@@ -260,6 +267,65 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       doorIds.push(disabledDoor.id);
       await call("DELETE", `/api/v1/doors/${disabledDoor.id}`);
       assert.equal((await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId: disabledDoor.id } })).status, 409);
+    });
+
+    // Review of PR #36: a door that checks credentials offline only learns about a revocation through
+    // its policy version, so the version must change together with the revocation, never on its own.
+    test("revoking bumps the policy version only for that door, in the same transaction", async () => {
+      const otherDoor = (await call("POST", "/api/v1/doors", { body: { name: `Other ${tag}`, deviceId: deviceRef(11) } })).body;
+      doorIds.push(otherDoor.id);
+      const versions = async () => {
+        const { rows } = await pool.query(
+          "SELECT door_id, policy_version FROM door_devices WHERE device_status = 'active' AND door_id = ANY($1)",
+          [[doorId, otherDoor.id]],
+        );
+        return Object.fromEntries(rows.map((r) => [r.door_id, Number(r.policy_version)]));
+      };
+      const granted = (await call("POST", "/api/v1/permissions", { body: { userId: memberId, doorId: otherDoor.id } })).body;
+      const before = await versions();
+
+      // A failing revoke (audit insert breaks) rolls back the grant, the credentials and the version together.
+      await pool.query(
+        `CREATE OR REPLACE FUNCTION fail_audit_${tag}() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'audit down'; END $$`,
+      );
+      await pool.query(
+        `CREATE TRIGGER fail_audit_${tag} BEFORE INSERT ON admin_audit_events FOR EACH ROW
+         WHEN (NEW.entity_id = '${granted.id}') EXECUTE FUNCTION fail_audit_${tag}()`,
+      );
+      try {
+        assert.equal((await call("DELETE", `/api/v1/permissions/${granted.id}`)).status, 500);
+      } finally {
+        await pool.query(`DROP TRIGGER fail_audit_${tag} ON admin_audit_events`);
+        await pool.query(`DROP FUNCTION fail_audit_${tag}()`);
+      }
+      assert.deepEqual(await versions(), before, "no version change without the revocation");
+      assert.equal((await call("GET", `/api/v1/permissions/${granted.id}`)).status, 200, "grant still active");
+
+      assert.equal((await call("DELETE", `/api/v1/permissions/${granted.id}`)).status, 204);
+      const after = await versions();
+      assert.equal(after[otherDoor.id], before[otherDoor.id] + 1);
+      assert.equal(after[doorId], before[doorId], "other doors keep their version");
+    });
+
+    test("disabling a user bumps the policy version of every door the user had a grant for", async () => {
+      const userId = randomUUID();
+      await pool.query(
+        "INSERT INTO users (user_id, email, email_normalized, display_name, system_role) VALUES ($1, $2, $2, 'Test Leaver', 'member')",
+        [userId, `leaver-${tag}@example.com`],
+      );
+      extraUserIds.push(userId);
+      const leaverDoor = (await call("POST", "/api/v1/doors", { body: { name: `Leaver ${tag}`, deviceId: deviceRef(12) } })).body;
+      doorIds.push(leaverDoor.id);
+      assert.equal((await call("POST", "/api/v1/permissions", { body: { userId, doorId: leaverDoor.id } })).status, 201);
+      const version = async (id) =>
+        Number((await pool.query(
+          "SELECT policy_version FROM door_devices WHERE door_id = $1 AND device_status = 'active'", [id],
+        )).rows[0].policy_version);
+      const before = { leaver: await version(leaverDoor.id), other: await version(doorId) };
+      await createUserService({ store: createPgUserStore(pool) }).deactivate(userId, { id: adminId });
+      assert.equal(await version(leaverDoor.id), before.leaver + 1);
+      assert.equal(await version(doorId), before.other, "doors without a grant for the user keep their version");
     });
   });
 
