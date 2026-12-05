@@ -41,7 +41,9 @@ function toAnswer(body) {
     body && typeof body.answer === "string" && isUuid(body.conversationId) &&
     (body.functionsUsed === undefined || (Array.isArray(body.functionsUsed) && body.functionsUsed.every((f) => typeof f === "string"))) &&
     (body.data === undefined || body.data === null ||
-      (Array.isArray(body.data) && body.data.every((row) => row !== null && typeof row === "object" && !Array.isArray(row))));
+      (Array.isArray(body.data) && body.data.every((row) => row !== null && typeof row === "object" && !Array.isArray(row)))) &&
+    // Optional, but when present it must be a boolean: a malformed value is rejected, not dropped (review of #55).
+    (body.grounded === undefined || typeof body.grounded === "boolean");
   if (!ok) return null;
   const answer = {
     answer: body.answer,
@@ -50,7 +52,7 @@ function toAnswer(body) {
     data: body.data ?? [],
   };
   // Extra field from the assistant: false = the answer is not backed by function results (show a warning).
-  if (typeof body.grounded === "boolean") answer.grounded = body.grounded;
+  if (body.grounded !== undefined) answer.grounded = body.grounded;
   return answer;
 }
 
