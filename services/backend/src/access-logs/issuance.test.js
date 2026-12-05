@@ -113,7 +113,7 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
     assert.deepEqual(ids(res.body), [`dec-${seqs.unknownDoor}`, `evt-${doorEvent}`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
     const granted = res.body.data[2];
     assert.deepEqual(granted, {
-      id: `dec-${seqs.granted}`, occurredAt: t(2), receivedAt: granted.receivedAt, userId: memberId, userName: "Log Member",
+      id: `dec-${seqs.granted}`, occurredAt: t(2), receivedAt: granted.receivedAt, timeSource: "server_clock", userId: memberId, userName: "Log Member",
       doorId, doorName: `Log door ${tag}`, credentialId: credential.replaceAll("-", ""), decision: "GRANTED", reasonCode: "OK",
       source: "issuance", offlineGrant: false, reviewStatus: "not_required", reviewedBy: null, rssi: -58, riskScore: null,
     });
