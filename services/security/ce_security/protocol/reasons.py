@@ -1,5 +1,12 @@
 """Reason codes. Part of the frozen interface: add new codes at the end, never
-renumber or reuse one."""
+renumber or reuse one.
+
+The names are the `ReasonCode` enum of the shared API contract. Two situations
+have no code of their own there, so the engine reports the nearest one and says
+why in the free-text `detail`: a disabled door or one without an active device
+is DOOR_UNKNOWN, and a grant with a malformed schedule is NO_PERMISSION (fail
+closed). OFFLINE_NOT_ALLOWED (door code 9) is not in the contract's enum yet;
+it is proposed in docs/architecture/ce-contract-proposals.md."""
 
 from enum import Enum, IntEnum
 
@@ -16,9 +23,6 @@ class PolicyReason(str, Enum):
     NO_PERMISSION = "NO_PERMISSION"
     OUTSIDE_SCHEDULE = "OUTSIDE_SCHEDULE"
     OUTSTANDING_CREDENTIAL = "OUTSTANDING_CREDENTIAL"
-    # added for the shared PostgreSQL schema
-    DOOR_DISABLED = "DOOR_DISABLED"
-    POLICY_INVALID = "POLICY_INVALID"
 
 
 class DoorReason(IntEnum):
@@ -59,9 +63,7 @@ POLICY_CHECK_ORDER = (
     PolicyReason.USER_INACTIVE,
     PolicyReason.USER_REVOKED,
     PolicyReason.DOOR_UNKNOWN,
-    PolicyReason.DOOR_DISABLED,
     PolicyReason.NO_PERMISSION,
-    PolicyReason.POLICY_INVALID,
     PolicyReason.OUTSIDE_SCHEDULE,
     PolicyReason.OUTSTANDING_CREDENTIAL,
 )

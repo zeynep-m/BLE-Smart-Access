@@ -12,8 +12,10 @@ const refreshCookie = (token) =>
   `${COOKIE_NAME}=${token}; HttpOnly; Secure; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=${REFRESH_TOKEN_SECONDS.dashboard}`;
 const clearCookie = () => `${COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=0`;
 
-function tokenHeaders(result, client) {
-  return client === "dashboard" ? { "set-cookie": refreshCookie(result.refreshToken) } : {};
+function sendTokens(response, result, client, setCookie = client === "dashboard") {
+  const { refreshToken, ...dashboardResponse } = result;
+  sendJson(response, 200, client === "dashboard" ? dashboardResponse : result,
+    setCookie ? { "set-cookie": refreshCookie(refreshToken) } : {});
 }
 
 // Returns true when the request was an auth route (handled), false otherwise.
@@ -26,7 +28,7 @@ export function createAuthRoutes({ authService, keys }) {
     "POST /api/v1/auth/login": async (request, response) => {
       const body = await readJson(request);
       const result = await authService.login(body);
-      sendJson(response, 200, result, tokenHeaders(result, body.client ?? "mobile"));
+      sendTokens(response, result, body.client ?? "mobile");
     },
 
     "POST /api/v1/auth/refresh": async (request, response) => {
@@ -36,8 +38,8 @@ export function createAuthRoutes({ authService, keys }) {
       }
       const fromCookie = parseCookies(request.headers.cookie)[COOKIE_NAME];
       const usedCookie = !body.refreshToken && Boolean(fromCookie);
-      const result = await authService.refresh(body.refreshToken || fromCookie);
-      sendJson(response, 200, result, usedCookie ? tokenHeaders(result, "dashboard") : {});
+      const { client, ...result } = await authService.refresh(body.refreshToken || fromCookie);
+      sendTokens(response, result, client, usedCookie || client === "dashboard");
     },
 
     "POST /api/v1/auth/logout": async (request, response) => {

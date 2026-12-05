@@ -124,7 +124,10 @@ paths:
     post:
       tags: [Auth]
       summary: Log in with email and password
-      description: Used by both the mobile app and the dashboard. Dashboard clients must have role `admin`.
+      description: |
+        Used by both the mobile app and the dashboard. Dashboard clients must have role `admin`
+        and receive the refresh token only in a Secure, HttpOnly, SameSite=Strict cookie.
+        Mobile clients receive the refresh token in the JSON response.
       security: []
       requestBody:
         required: true
@@ -134,11 +137,19 @@ paths:
       responses:
         '200':
           description: Logged in
+          headers:
+            Set-Cookie:
+              description: Dashboard refresh token cookie, scoped to `/api/v1/auth`.
+              schema: { type: string }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/TokenResponse' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TokenResponse' }
+                  - { $ref: '#/components/schemas/DashboardTokenResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
 
   /auth/refresh:
@@ -148,7 +159,9 @@ paths:
       description: |
         Refresh tokens are opaque, single-use and rotated on every call. Presenting an already-used
         refresh token revokes the whole session (`sid`). The app sends it in the body; the dashboard
-        sends it as the `refresh_token` HttpOnly cookie and the body may be empty.
+        sends it as the `refresh_token` HttpOnly cookie and the body may be empty. Dashboard sessions
+        receive the rotated token only in a cookie, even if the request supplied it in the body.
+        Mobile sessions receive the rotated token in JSON.
       security: []
       requestBody:
         required: false
@@ -160,10 +173,17 @@ paths:
                 refreshToken: { type: string }
       responses:
         '200':
-          description: New token pair
+          description: New access token and rotated refresh token
+          headers:
+            Set-Cookie:
+              description: Rotated refresh token cookie for dashboard sessions or when the token was supplied in a cookie, scoped to `/api/v1/auth`.
+              schema: { type: string }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/TokenResponse' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TokenResponse' }
+                  - { $ref: '#/components/schemas/DashboardTokenResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /auth/service-token:
@@ -196,7 +216,7 @@ paths:
                   accessToken: { type: string }
                   tokenType: { type: string, enum: [Bearer] }
                   expiresIn: { type: integer, example: 300 }
-                  scope: { type: string, example: logs:read risk:write }
+                  scope: { type: string, example: 'logs:read risk:write' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /.well-known/jwks.json:
@@ -1058,6 +1078,50 @@ paths:
                   page: { $ref: '#/components/schemas/PageInfo' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Risk]
+      summary: Store risk scores (CE risk service only)
+      description: |
+        Called by the CE risk job with a `ce-risk` service token carrying the `risk:write` scope.
+        The request is idempotent per (`logId`, `modelVersion`) and risk scores are advisory only;
+        they never affect credential issuance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              minItems: 1
+              maxItems: 200
+              items: { $ref: '#/components/schemas/RiskScore' }
+      responses:
+        '200':
+          description: Scores stored; unknown log IDs are rejected individually
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stored, rejected]
+                properties:
+                  stored:
+                    type: integer
+                    minimum: 0
+                    description: Number of scores inserted or updated.
+                  rejected:
+                    type: array
+                    description: Scores that were not stored.
+                    items:
+                      type: object
+                      required: [logId, reason]
+                      properties:
+                        logId: { type: string }
+                        reason:
+                          type: string
+                          enum: [UNKNOWN_LOG]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
 
   # ---------------- Dashboard ----------------
   /dashboard/summary:
@@ -1377,11 +1441,24 @@ components:
           enum: [mobile, dashboard]
           default: mobile
     TokenResponse:
+      description: Mobile token response.
+      allOf:
+        - { $ref: '#/components/schemas/TokenFields' }
+        - type: object
+          required: [refreshToken]
+          properties:
+            refreshToken: { type: string }
+    DashboardTokenResponse:
+      description: Dashboard token response; the refresh token is only in the HttpOnly cookie.
+      allOf:
+        - { $ref: '#/components/schemas/TokenFields' }
+        - not:
+            required: [refreshToken]
+    TokenFields:
       type: object
-      required: [accessToken, refreshToken, tokenType, expiresIn, user]
+      required: [accessToken, tokenType, expiresIn, user]
       properties:
         accessToken: { type: string }
-        refreshToken: { type: string }
         tokenType: { type: string, enum: [Bearer] }
         expiresIn:
           type: integer
@@ -1840,22 +1917,24 @@ components:
 
     RiskScore:
       type: object
-      required: [logId, score, scoredAt, modelVersion]
+      required: [logId, score, label, topFactors, scoredAt, modelVersion]
       properties:
         logId: { type: string }
         score:
           type: number
           minimum: 0
           maximum: 1
-          description: Normalised Isolation Forest anomaly score, higher is more anomalous. [OPEN] Normalisation in SW-T7.
+          description: Calibrated at training time; values are sent with up to three decimal places. 0.5 is the model threshold and 0.8 is the training 99.5th percentile. Higher is more anomalous.
         label:
           type: string
           enum: [normal, suspicious, anomalous]
         topFactors:
           type: array
-          items: { type: string, example: unusual_hour }
+          minItems: 0
+          maxItems: 3
+          items: { type: string, example: unusual time of day }
         scoredAt: { $ref: '#/components/schemas/Timestamp' }
-        modelVersion: { type: string, example: iforest-2026-11-01 }
+        modelVersion: { type: string, example: iforest-3 }
     DashboardSummary:
       type: object
       required: [from, to, totals, doors]
