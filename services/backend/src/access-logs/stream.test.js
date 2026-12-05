@@ -478,6 +478,60 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     opened.forEach((c) => c.abort());
   });
 
+  test("a transaction that stays open gets its change id at commit, so ?since= cannot skip it (third review of #52)", async () => {
+    const events = reader((await open(withToken(`&doorId=${doorA}`))).response);
+    await events.next((e) => e.event === "ready");
+    const slow = await pool.connect();
+    let committed = false;
+    try {
+      await slow.query("BEGIN");
+      // Written first, committed last (a long door upload or a slow risk job).
+      const { rows: [slowRow] } = await slow.query(
+        `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, decision, reason_code,
+           occurred_at_device, rssi_dbm, offline_review_required)
+         VALUES (gen_random_uuid(), $1, $2, 200, $3, 'granted', 'OK', now(), -60, false) RETURNING event_id`,
+        [doorA, deviceA, memberId],
+      );
+      const quick = await insertEvent(doorA, deviceA, 201);
+      const quickEvent = await events.next((e) => e.event === "access-log" && e.data.id === `evt-${quick}`);
+      opened.forEach((c) => c.abort()); // the dashboard disconnects having seen `quick`
+      await slow.query("COMMIT");
+      committed = true;
+      const { rows: [change] } = await pool.query(
+        "SELECT change_id::text AS id FROM live_log_changes WHERE ref_id = $1 AND kind = 'access-log'", [slowRow.event_id]);
+      assert.ok(BigInt(change.id) > BigInt(quickEvent.id), "the id follows commit order, not insert order");
+      const back = reader((await open(withToken(`&doorId=${doorA}&since=${quickEvent.id}`))).response);
+      const replayed = await back.next((e) => e.event === "access-log" && e.data.id === `evt-${slowRow.event_id}`);
+      assert.equal(replayed.id, change.id);
+    } finally {
+      if (!committed) await slow.query("ROLLBACK").catch(() => {});
+      slow.release();
+      opened.forEach((c) => c.abort());
+    }
+  });
+
+  test("replayed events pass the per-event token check, like live ones (third review of #52)", async () => {
+    let allowed = Infinity;
+    const revocable = { authenticate: async (token) => {
+      if (allowed-- <= 0) throw new Error("token_version changed"); // what the real check does after a revoke
+      return auths.authenticate(token);
+    } };
+    const own = await ownStream({ authService: revocable });
+    try {
+      const start = (await pool.query("SELECT max(change_id)::text AS id FROM live_log_changes")).rows[0].id;
+      const ids = [];
+      for (let i = 0; i < 3; i++) ids.push(await insertEvent(doorA, deviceA, 210 + i));
+      allowed = 2; // opening the stream, then the first replayed log; access is revoked before the second
+      const events = await own.open(withToken(`&doorId=${doorA}&since=${start}`));
+      assert.deepEqual((await events.next((e) => e.event === "session-ended")).data, { reason: "ACCESS_REVOKED" });
+      assert.ok(await waitClosed(events));
+      const sent = events.events.filter((e) => e.event === "access-log").map((e) => e.data.id);
+      assert.deepEqual(sent, [`evt-${ids[0]}`], "nothing after the revoke was sent");
+    } finally {
+      await own.stop();
+    }
+  });
+
   test("a cursor that cannot be replayed gets reload, and the stream goes on (second review of #52)", async () => {
     const gone = await insertEvent(doorA, deviceA, 90);
     const { rows: [change] } = await pool.query(
