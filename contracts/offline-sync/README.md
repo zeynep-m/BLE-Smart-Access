@@ -32,7 +32,7 @@ Response body, exact bytes as signed (contract `RevocationListMessage` plus the 
 
 Door rules: verify the tag before parsing; reject another door's list; reject a `nonce` that is not the one just sent (a captured old list cannot make an offline door look synced; the contract has no other freshness, so this is a proposal); reject a lower version (rollback); at most 256 users; persist before use. Only an accepted list resets the offline clock. A stored list that cannot be read at boot makes the door refuse every credential until the next sync, so a corrupted file can never un-revoke anyone.
 
-Who is on a door's list: every user with a grant on that door whose account was disabled or whose grant was revoked within the last 24 hours. `version` is `door_devices.policy_version`.
+Who is on a door's list: every user with a grant on that door whose account was disabled or whose grant was revoked within the last 10 minutes (a credential works for at most 60 s), except a user who is active again with a grant on that door that is valid now (re-grant). More than 256 users is never cut: the backend answers `503` and signs nothing, the door keeps its old list and goes offline after `max_sync_age` (review of PR #38). `version` is `door_devices.policy_version`.
 
 ### Access-log batch (door pushes)
 
