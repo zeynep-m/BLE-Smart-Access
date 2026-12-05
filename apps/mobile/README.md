@@ -1,8 +1,8 @@
 # Mobile app
 
-React Native iOS client scaffolded with Expo and TypeScript. SW-T16 contains
-the application entry point and navigation shell only; authentication, BLE,
-API, and Keychain behavior belong to later tasks.
+React Native iOS client scaffolded with Expo and TypeScript. Mobile sign-in
+calls the backend authentication API and stores its access and refresh tokens
+with Expo SecureStore.
 
 ## Toolchain
 
@@ -49,7 +49,26 @@ npm install
 npm run start
 npm run ios
 npm run typecheck
+npm run test:auth
 ```
+
+The authentication tests use Node.js 22.18 or newer for TypeScript type stripping.
+
+## Backend sign-in
+
+Copy `.env.example` to `.env` and set `EXPO_PUBLIC_API_BASE_URL` to the backend
+API root, including `/api/v1`. The example points to `localhost` for an iOS
+simulator running on the same Mac. A physical device must use a backend URL
+reachable from that device over HTTPS. Restart Expo after changing the value.
+This public URL is bundled into the app; do not put credentials or secrets in
+`EXPO_PUBLIC_*` variables.
+
+The app stores mobile refresh tokens with SecureStore, refreshes the session
+when it starts, and revokes the session through `/auth/logout` when the user
+logs out. Refresh tokens are single-use: if a refresh is interrupted or its
+outcome cannot be confirmed, the app clears the local session and asks the user
+to sign in again instead of retrying the token. Failures before a refresh starts
+are shown with a retry option.
 
 `npm run ios` requires macOS with Xcode configured. The Expo development
 server can also be used with an iOS simulator or a development device.

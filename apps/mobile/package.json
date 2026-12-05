@@ -6,7 +6,8 @@
   "scripts": {
     "start": "expo start",
     "ios": "expo run:ios",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:auth": "node --test src/auth/session.test.cjs"
   },
   "dependencies": {
     "@react-navigation/native": "^7.1.17",
