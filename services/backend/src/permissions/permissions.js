@@ -1,6 +1,7 @@
 // Permissions = access_grants rows (SW-T10, SW-T4 /permissions).
 // Schedule is stored in access_grants.schedule_rule as the contract's Schedule JSON; {} means 24/7.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { conflict, notFound, validationFailed } from "../auth/errors.js";
 import { inTransaction, iso, params, writeAudit } from "../lib/db.js";
 import { cursorTime, encodeCursor, isTimestamp, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
@@ -72,6 +73,16 @@ export function validatePermissionUpdate(body) {
   return body;
 }
 
+// Review of PR #36: can the new rules refuse a time the old ones allowed? Later start, earlier (or a new) end,
+// or a different schedule that is not 24/7. Then credentials issued under the old rules must be invalidated.
+export function narrowsPermission(old, next) {
+  const time = (value) => new Date(value).getTime();
+  if (time(next.validFrom) > time(old.validFrom)) return true;
+  if (next.validUntil != null && (old.validUntil == null || time(next.validUntil) < time(old.validUntil))) return true;
+  const rule = (value) => value ?? {};
+  return Object.keys(rule(next.scheduleRule)).length > 0 && !isDeepStrictEqual(rule(next.scheduleRule), rule(old.scheduleRule));
+}
+
 function checkWindow(validFrom, validUntil) {
   if (validUntil && new Date(validUntil) <= new Date(validFrom)) {
     throw validationFailed([{ field: "validUntil", issue: "must be later than validFrom" }]);
@@ -124,6 +135,20 @@ async function findPermission(db, id, { lock = false } = {}) {
   );
   if (!rows[0]) throw notFound("Permission not found");
   return rows[0];
+}
+
+// Open credentials of this user for this door are revoked, and the door gets a new revocation-list version so
+// it picks up the change at its next sync (contracts/credentials). Used by revoke and by a narrowing update.
+async function invalidateCredentials(client, grant) {
+  await client.query(
+    `UPDATE credential_issuances SET credential_status = 'revoked'
+     WHERE user_id = $1 AND door_id = $2 AND credential_status = 'issued'`,
+    [grant.user_id, grant.door_id],
+  );
+  await client.query(
+    "UPDATE door_devices SET policy_version = policy_version + 1 WHERE door_id = $1 AND device_status = 'active'",
+    [grant.door_id],
+  );
 }
 
 const audit = (client, actor, action, id, details) =>
@@ -201,11 +226,20 @@ export function createPermissionHandlers({ pool }) {
         const validUntil = "validUntil" in changes ? changes.validUntil : current.valid_until;
         checkWindow(validFrom, validUntil);
         const scheduleRule = "schedule" in changes ? toScheduleRule(changes.schedule) : current.schedule_rule;
-        await client.query(
-          "UPDATE access_grants SET valid_from = $2, valid_until = $3, schedule_rule = $4 WHERE grant_id = $1",
-          [id, validFrom, validUntil, JSON.stringify(scheduleRule)],
+        const narrowed = narrowsPermission(
+          { validFrom: current.valid_from, validUntil: current.valid_until, scheduleRule: current.schedule_rule },
+          { validFrom, validUntil, scheduleRule },
         );
-        await audit(client, actor, "permission.update", id, changes);
+        await client.query(
+          `UPDATE access_grants SET valid_from = $2, valid_until = $3, schedule_rule = $4,
+             restricted_at = CASE WHEN $5::boolean THEN now() ELSE restricted_at END
+           WHERE grant_id = $1`,
+          [id, validFrom, validUntil, JSON.stringify(scheduleRule), narrowed],
+        );
+        // Narrowed: credentials issued under the old rules are revoked here and, through a new revocation-list
+        // version, at the door (the door lists the user until those credentials have expired; SW-T35).
+        if (narrowed) await invalidateCredentials(client, current);
+        await audit(client, actor, "permission.update", id, narrowed ? { ...changes, narrowed: true } : changes);
         return findPermission(client, id);
       });
       return { body: toApiPermission(row) };
@@ -219,16 +253,7 @@ export function createPermissionHandlers({ pool }) {
           "UPDATE access_grants SET grant_status = 'revoked', revoked_at = now() WHERE grant_id = $1",
           [id],
         );
-        await client.query(
-          `UPDATE credential_issuances SET credential_status = 'revoked'
-           WHERE user_id = $1 AND door_id = $2 AND credential_status = 'issued'`,
-          [current.user_id, current.door_id],
-        );
-        // New revocation-list version for the door, so it picks up this user (contracts/credentials).
-        await client.query(
-          "UPDATE door_devices SET policy_version = policy_version + 1 WHERE door_id = $1 AND device_status = 'active'",
-          [current.door_id],
-        );
+        await invalidateCredentials(client, current);
         await audit(client, actor, "permission.revoke", id, {});
       });
       return { status: 204 };
