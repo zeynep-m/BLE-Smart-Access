@@ -40,7 +40,7 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/ble_access
       PGPASSWORD: postgres
-      # The real CE security service (services/security) in development mode, for src/device/device.ce.test.js.
+      # The real CE security service (services/security) in development mode, for the *.ce.test.js files.
       CE_TEST_URL: http://localhost:8100
     steps:
       - uses: actions/checkout@v4

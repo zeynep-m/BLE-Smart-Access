@@ -41,15 +41,18 @@ class PhoneSimulator:
         self.backend, self.user_id = backend, user_id
 
     def request(self, door: DoorSimulator) -> dict:
+        """Which door the user means is known to the app from the scan: it maps the advertised
+        door bleId to the door's UUID through the backend (GET /me/doors)."""
         ad = door.advertisement()
-        return self.backend.request_credential(self.user_id, ad["door_id"], ad["challenge"])
+        door_id = self.backend._one("doors", ble_id=ad["door_ble_id"])["door_id"]
+        return self.backend.request_credential(self.user_id, door_id, ad["challenge"])
 
-    def present(self, door: DoorSimulator, credential_b64: str, rssi: float):
-        return door.present(base64.b64decode(credential_b64), rssi)
+    def present(self, door: DoorSimulator, blob: str, rssi: float):
+        return door.present(base64.urlsafe_b64decode(blob + "=" * (-len(blob) % 4)), rssi)
 
     def open(self, door: DoorSimulator, rssi: float):
         r = self.request(door)
-        return r, (self.present(door, r["credential"], rssi) if r["decision"] == "ALLOW" else None)
+        return r, (self.present(door, r["credential"]["blob"], rssi) if r["decision"] == "GRANTED" else None)
 
 
 @dataclass
@@ -61,8 +64,9 @@ class World:
     storage: Path
 
     def door(self, n: int, name: str | None = None, **kw) -> DoorSimulator:
-        door_id = uid(n)
-        return DoorSimulator(door_id, derive_door_key(DEV_MASTER_KEY, door_id),
+        """The door whose row is uid(n) in the fake database (101 -> doors.ble_id 1, ...)."""
+        ble = self.backend._one("doors", door_id=uid(n))["ble_id"]
+        return DoorSimulator(ble, derive_door_key(DEV_MASTER_KEY, ble),
                              self.storage / (name or str(n)), self.clock, **kw)
 
     def phone(self, n: int) -> PhoneSimulator:

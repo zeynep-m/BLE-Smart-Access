@@ -6,6 +6,10 @@ backend that applies the dashboard user's permissions before forwarding the
 role here. Contract: contracts/api/ce-analytics-internal.md.
 
     CE_DEV_MODE=1 uvicorn ce_analytics.api:app --port 8200
+
+Router selection (CE-T14): set CE_ASSISTANT_ROUTER=gemini (and GEMINI_API_KEY)
+to answer with Gemini function calling; the default is the offline
+KeywordRouter, so the test suite never calls the real API.
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from .assistant import Assistant, KeywordRouter
+from .assistant.assistant import Router
+from .assistant.gemini_router import GeminiRouter, GeminiUnavailableError
 from .model import MODEL_VERSION, RiskModel
 from .sources import FrameSource, LogSource, RestSource, from_access_logs
 
@@ -31,20 +37,63 @@ class ScoreRequest(BaseModel):
     contamination: float = Field(default=0.05, gt=0, lt=0.5)
 
 
-class AskRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=500)
-    conversationId: str | None = Field(default=None, max_length=100)
+class AskUser(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
     role: Literal["admin", "security"]                 # resolved by the backend from the JWT, never by the user
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)              # contract: maxLength 1000
+    conversationId: str | None = Field(default=None, max_length=100)
+    user: AskUser
     events: list[dict] = Field(default_factory=list)
 
 
-def create_app(internal_token: str | None = None, source: LogSource | None = None) -> FastAPI:
+# Which key of each function's result holds its rows. The dashboard renders
+# `data` straight into a table, so it is always a list of flat rows; totals
+# and other summary values go in the answer text.
+ROW_KEYS = {
+    "top_risky_events": "events",
+    "busiest_doors": "doors",
+    "busiest_hours": "busiest_hours",
+    "repeated_denials": "users",
+    "door_denial_rates": "doors",
+    "daily_access_trends": "daily",
+    "suspicious_access_patterns": "patterns",
+}
+
+
+def to_rows(function: str | None, result: dict | None) -> list[dict]:
+    """Turn a function result (dict) into the list of rows returned as `data`."""
+    if not result:
+        return []
+    if function in ROW_KEYS:
+        return list(result.get(ROW_KEYS[function], []))
+    if function == "denial_reasons":
+        return [{"reason": k, "count": v} for k, v in result.get("reasons", {}).items()]
+    if function == "user_activity":
+        row = {k: v for k, v in result.items() if k != "doors"}
+        row["doors"] = ", ".join(result.get("doors", []))
+        return [row]
+    return [result]                                     # single-summary functions: one row
+
+
+def make_router() -> Router:
+    """KeywordRouter by default; GeminiRouter when CE_ASSISTANT_ROUTER=gemini."""
+    if os.environ.get("CE_ASSISTANT_ROUTER", "keyword").lower() == "gemini":
+        return GeminiRouter(model=os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"))
+    return KeywordRouter()
+
+
+def create_app(internal_token: str | None = None, source: LogSource | None = None,
+               router: Router | None = None) -> FastAPI:
     token = internal_token or os.environ.get("CE_INTERNAL_TOKEN") or (
         DEV_INTERNAL_TOKEN if os.environ.get("CE_DEV_MODE") == "1" else None)
     if not token:
         raise RuntimeError("CE_INTERNAL_TOKEN is not set (or set CE_DEV_MODE=1 for local development)")
     backend_url = os.environ.get("CE_BACKEND_URL")
     backend_token = os.environ.get("CE_BACKEND_TOKEN", "")
+    router = router or make_router()
     app = FastAPI(title="CE analytics service", version="2.0.0")
     state: dict = {"risk": None}
 
@@ -58,7 +107,7 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
         if source is not None:
             return source
         if backend_url:
-            return RestSource(backend_url, backend_token, client_id=os.environ.get("CE_CLIENT_ID", "ce-risk"),
+            return RestSource(backend_url, backend_token, client_id=os.environ.get("CE_CLIENT_ID", "ce-assistant"),
                               client_secret=os.environ.get("CE_CLIENT_SECRET", ""))
         raise HTTPException(status_code=400, detail="no events given and CE_BACKEND_URL is not configured")
 
@@ -88,9 +137,14 @@ def create_app(internal_token: str | None = None, source: LogSource | None = Non
         src = events_source(req.events)
         if getattr(src, "risk", None) is None:
             src.risk = state["risk"]
-        ans = Assistant(KeywordRouter(), src, role=req.role).ask(req.question)
-        return {"answer": ans.text, "conversationId": req.conversationId or uuid.uuid4().hex,
-                "functionsUsed": [ans.function] if ans.function else [], "data": ans.result,
+        try:
+            ans = Assistant(router, src, role=req.user.role).ask(req.question)
+        except GeminiUnavailableError as e:
+            # Gemini down / timed out: say so instead of pretending the
+            # question was refused (CE-T15). Never leak the error text.
+            raise HTTPException(status_code=503, detail="assistant model is temporarily unavailable") from e
+        return {"answer": ans.text, "conversationId": req.conversationId or str(uuid.uuid4()),
+                "functionsUsed": [ans.function] if ans.function else [], "data": to_rows(ans.function, ans.result),
                 "grounded": ans.grounded}
 
     return app

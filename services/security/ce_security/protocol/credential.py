@@ -1,28 +1,23 @@
-"""Build, parse and verify the 104-byte access credential."""
+"""Build, parse and verify the 80-byte access credential."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
 import struct
-import uuid
 from dataclasses import dataclass
 
 from .constants import (
     CHALLENGE_LEN,
     CREDENTIAL_LEN,
     CREDENTIAL_VERSION,
-    ID_LEN,
     MAX_U32,
     NONCE_LEN,
     OFF_CHALLENGE,
-    OFF_DOOR_ID,
     OFF_FLAGS,
     OFF_ISSUED_AT,
     OFF_NONCE,
     OFF_TAG,
-    OFF_TTL,
-    OFF_USER_ID,
     OFF_VERSION,
     SIGNED_LEN,
 )
@@ -30,16 +25,17 @@ from .constants import (
 
 @dataclass(frozen=True)
 class CredentialFields:
-    user_id: uuid.UUID
-    door_id: uuid.UUID
+    user_ble_id: int      # users.ble_id
+    door_ble_id: int      # doors.ble_id
     challenge: bytes      # 16 bytes from the door advertisement
-    nonce: bytes          # 16 random bytes; the credential id
+    nonce: bytes          # 16 random bytes; its hex is the credentialId
     issued_at: int        # unix seconds
     ttl_seconds: int
 
     @property
-    def credential_id(self) -> uuid.UUID:
-        return uuid.UUID(bytes=self.nonce)
+    def credential_id(self) -> str:
+        """32 lower-case hex characters (API `CredentialId`)."""
+        return self.nonce.hex()
 
 
 def _tag(signed: bytes, door_key: bytes) -> bytes:
@@ -51,14 +47,16 @@ def encode_credential(f: CredentialFields, door_key: bytes) -> bytes:
         raise ValueError("challenge must be 16 bytes")
     if len(f.nonce) != NONCE_LEN:
         raise ValueError("nonce must be 16 bytes")
+    for name, v in (("user_ble_id", f.user_ble_id), ("door_ble_id", f.door_ble_id)):
+        if not isinstance(v, int) or not 1 <= v <= MAX_U32:
+            raise ValueError(f"{name} must be in 1..4294967295")
     if not 0 <= f.issued_at <= MAX_U32:
         raise ValueError("issued_at must fit in u32")
     if not 0 <= f.ttl_seconds <= 0xFFFF:
         raise ValueError("ttl_seconds must fit in u16")
     signed = (
         bytes([CREDENTIAL_VERSION, 0])
-        + f.user_id.bytes
-        + f.door_id.bytes
+        + struct.pack(">II", f.user_ble_id, f.door_ble_id)
         + f.challenge
         + f.nonce
         + struct.pack(">IH", f.issued_at, f.ttl_seconds)
@@ -74,11 +72,11 @@ def decode_credential(buf: bytes) -> CredentialFields | None:
         return None
     if buf[OFF_VERSION] != CREDENTIAL_VERSION or buf[OFF_FLAGS] != 0:
         return None
+    user, door = struct.unpack(">II", bytes(buf[2:10]))
     issued_at, ttl = struct.unpack(">IH", bytes(buf[OFF_ISSUED_AT:OFF_TAG]))
-    assert OFF_TTL == OFF_ISSUED_AT + 4
     return CredentialFields(
-        user_id=uuid.UUID(bytes=bytes(buf[OFF_USER_ID:OFF_USER_ID + ID_LEN])),
-        door_id=uuid.UUID(bytes=bytes(buf[OFF_DOOR_ID:OFF_DOOR_ID + ID_LEN])),
+        user_ble_id=user,
+        door_ble_id=door,
         challenge=bytes(buf[OFF_CHALLENGE:OFF_CHALLENGE + CHALLENGE_LEN]),
         nonce=bytes(buf[OFF_NONCE:OFF_NONCE + NONCE_LEN]),
         issued_at=issued_at,
@@ -87,7 +85,7 @@ def decode_credential(buf: bytes) -> CredentialFields | None:
 
 
 def verify_tag(buf: bytes, door_key: bytes) -> bool:
-    """Constant-time check of the HMAC over bytes [0..72)."""
+    """Constant-time check of the HMAC over bytes [0..48)."""
     if not isinstance(buf, (bytes, bytearray)) or len(buf) != CREDENTIAL_LEN:
         return False
     return hmac.compare_digest(_tag(bytes(buf[:SIGNED_LEN]), door_key), bytes(buf[OFF_TAG:]))

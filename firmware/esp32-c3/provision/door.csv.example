@@ -1,0 +1,5 @@
+key,type,encoding,value
+door,namespace,,
+door_ble_id,data,u32,<door bleId>
+device_ref,data,u32,<device_ref>
+door_key,data,hex2bin,<64 hex chars from POST /doors>

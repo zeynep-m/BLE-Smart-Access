@@ -254,9 +254,9 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       assert.deepEqual(permission.schedule, { ...weekdays, timezone: "Europe/Istanbul" });
       assert.equal(permission.createdBy, adminId);
       assert.equal(permission.validUntil, "2099-01-01T00:00:00.000Z");
-      // The CE policy engine reads this column, so it must be in the CE format.
+      // The CE policy engine reads this column in the contract's Schedule format: stored exactly as sent.
       const { rows } = await pool.query("SELECT schedule_rule FROM access_grants WHERE grant_id = $1", [permission.id]);
-      assert.deepEqual(rows[0].schedule_rule, { days: [1, 2, 3], start: "08:00", end: "18:00", time_zone: "Europe/Istanbul" });
+      assert.deepEqual(rows[0].schedule_rule, weekdays);
     });
 
     test("second active permission for the same user and door gives 409", async () => {
@@ -384,6 +384,7 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
   describe("access logs", () => {
     let doorId;
     let bleId;
+    const eventIds = {};
 
     before(async () => {
       const res = await call("POST", "/api/v1/doors", { body: { name: `Log door ${tag}`, deviceId: deviceRef(7) } });
@@ -397,17 +398,18 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
         [3, null, "denied", "BAD_SIGNATURE", "2026-11-20T12:00:00Z"],
       ];
       for (const [seq, userId, decision, reason, at] of events) {
+        eventIds[seq] = randomUUID();
         await pool.query(
           `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, credential_ref, decision,
              reason_code, occurred_at_device) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [randomUUID(), doorId, deviceId, seq, userId, userId ? randomUUID() : null, decision, reason, at]);
+          [eventIds[seq], doorId, deviceId, seq, userId, userId ? randomUUID() : null, decision, reason, at]);
       }
     });
 
     test("lists newest first in the contract shape", async () => {
       const res = await call("GET", `/api/v1/access-logs?doorId=${doorId}`);
       assert.equal(res.status, 200);
-      assert.deepEqual(res.body.data.map((l) => l.id), [`door-${bleId}-3`, `door-${bleId}-2`, `door-${bleId}-1`]);
+      assert.deepEqual(res.body.data.map((l) => l.id), [`evt-${eventIds[3]}`, `evt-${eventIds[2]}`, `evt-${eventIds[1]}`]);
       const [unknown, denied, granted] = res.body.data;
       assert.equal(unknown.userId, null);
       assert.equal(unknown.reasonCode, "BAD_SIGNATURE");
@@ -445,12 +447,63 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
     });
 
     test("get one entry by id; unknown ids give 404", async () => {
-      const res = await call("GET", `/api/v1/access-logs/door-${bleId}-2`);
+      const res = await call("GET", `/api/v1/access-logs/evt-${eventIds[2]}`);
       assert.equal(res.status, 200);
       assert.equal(res.body.reasonCode, "TOO_FAR");
-      assert.equal((await call("GET", `/api/v1/access-logs/door-${bleId}-99`)).status, 404);
+      assert.equal((await call("GET", `/api/v1/access-logs/evt-${randomUUID()}`)).status, 404);
+      assert.equal((await call("GET", `/api/v1/access-logs/door-${bleId}-2`)).status, 404, "old id format is gone");
       assert.equal((await call("GET", "/api/v1/access-logs/dec-5")).status, 404);
       assert.equal((await call("GET", "/api/v1/access-logs/garbage")).status, 404);
+    });
+
+    // Review of PR #36: a replaced device starts its sequence again, so (door bleId, seq) is not unique.
+    test("after a device replacement the same seq gives two entries with different ids", async () => {
+      const replaced = await call("PATCH", `/api/v1/doors/${doorId}`, { body: { deviceId: deviceRef(8) } });
+      assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+      const newDevice = (await pool.query(
+        "SELECT device_id FROM door_devices WHERE door_id = $1 AND device_status = 'active'", [doorId])).rows[0].device_id;
+      const reused = randomUUID();
+      await pool.query(
+        `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, decision, reason_code, occurred_at_device)
+         VALUES ($1, $2, $3, 2, 'denied', 'WRONG_DOOR', '2026-11-21T09:00:00Z')`,
+        [reused, doorId, newDevice]);
+      const list = await call("GET", `/api/v1/access-logs?doorId=${doorId}`);
+      const seqTwo = list.body.data.filter((l) => l.seq === 2);
+      assert.deepEqual(seqTwo.map((l) => l.id), [`evt-${reused}`, `evt-${eventIds[2]}`]);
+      assert.equal((await call("GET", `/api/v1/access-logs/evt-${eventIds[2]}`)).body.reasonCode, "TOO_FAR");
+      assert.equal((await call("GET", `/api/v1/access-logs/evt-${reused}`)).body.reasonCode, "WRONG_DOOR");
+    });
+
+    // Review of PR #36: events inside the same millisecond must not be skipped between pages.
+    test("paging keeps PostgreSQL's microseconds: every event of the same millisecond is returned once", async () => {
+      const deviceId = (await pool.query(
+        "SELECT device_id FROM door_devices WHERE door_id = $1 AND device_status = 'active'", [doorId])).rows[0].device_id;
+      const times = ["2026-11-19T08:00:00.123401Z", "2026-11-19T08:00:00.123402Z", "2026-11-19T08:00:00.123403Z",
+        "2026-11-19T08:00:00.123900Z", "2026-11-19T08:00:00.123000Z"];
+      const sameMs = [];
+      for (const [n, at] of times.entries()) {
+        const id = randomUUID();
+        sameMs.push(id);
+        await pool.query(
+          `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, decision, reason_code, occurred_at_device)
+           VALUES ($1, $2, $3, $4, 'denied', 'TOO_FAR', $5)`,
+          [id, doorId, deviceId, 100 + n, at]);
+      }
+      const base = `/api/v1/access-logs?doorId=${doorId}&from=2026-11-19T00:00:00Z&to=2026-11-19T23:59:59Z&limit=1`;
+      const seen = [];
+      let cursor = null;
+      for (let page = 0; page < 10; page += 1) {
+        const res = await call("GET", cursor ? `${base}&cursor=${cursor}` : base);
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        seen.push(...res.body.data.map((l) => l.id));
+        cursor = res.body.page.nextCursor;
+        if (!cursor) break;
+      }
+      // Newest first: .123900, .123403, .123402, .123401, .123000.
+      assert.deepEqual(seen, [3, 2, 1, 0, 4].map((n) => `evt-${sameMs[n]}`));
+      const decoded = JSON.parse(Buffer.from(
+        (await call("GET", base)).body.page.nextCursor, "base64url").toString("utf8"));
+      assert.equal(decoded.t, "2026-11-19T08:00:00.123900Z");
     });
   });
 });
