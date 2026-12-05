@@ -314,17 +314,94 @@ describe("door sync endpoints (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL 
       });
     });
 
-    test("lists the bleIds of users disabled or whose grant here was revoked in the last 24 hours", async () => {
+    test("lists the bleIds of users disabled or whose grant here was revoked in the last 10 minutes", async () => {
       await pool.query("UPDATE access_grants SET grant_status = 'revoked', revoked_at = now() WHERE user_id = $1", [userA]);
       await pool.query("UPDATE users SET account_status = 'disabled', updated_at = now() WHERE user_id = $1", [userB]);
       let list = JSON.parse(await (await fetchList()).text());
       assert.deepEqual(list.userIds, [userBle.a, userBle.b].sort((x, y) => x - y));
 
-      // Older changes add nothing: a credential lives 60 s and a door is offline after 10 minutes.
-      await pool.query("UPDATE access_grants SET revoked_at = now() - interval '2 days' WHERE user_id = $1", [userA]);
-      await pool.query("UPDATE users SET updated_at = now() - interval '2 days' WHERE user_id = $1", [userB]);
+      // Older changes add nothing: a credential lives 60 s and a door is offline after 10 minutes (review of #38).
+      await pool.query("UPDATE access_grants SET revoked_at = now() - interval '11 minutes' WHERE user_id = $1", [userA]);
+      await pool.query("UPDATE users SET updated_at = now() - interval '11 minutes' WHERE user_id = $1", [userB]);
       list = JSON.parse(await (await fetchList()).text());
       assert.deepEqual(list.userIds, []);
+
+      await pool.query("UPDATE access_grants SET revoked_at = now() - interval '9 minutes' WHERE user_id = $1", [userA]);
+      list = JSON.parse(await (await fetchList()).text());
+      assert.deepEqual(list.userIds, [userBle.a]);
+    });
+
+    // Review of PR #38: a user who got access back must not stay blocked by the door.
+    test("a re-granted active user is left out; a disabled user or a grant that is not valid yet is not", async () => {
+      await pool.query("UPDATE access_grants SET revoked_at = now() WHERE user_id = $1", [userA]);
+      await pool.query("UPDATE users SET updated_at = now() WHERE user_id = $1", [userB]);
+      const regrantA = randomUUID();
+      const regrantB = randomUUID();
+      try {
+        // New grants for both; B's account is still disabled.
+        await pool.query(
+          `INSERT INTO access_grants (grant_id, user_id, door_id, access_role, valid_from, granted_by_user_id) VALUES
+           ($1, $3, $5, 'member', now(), $6), ($2, $4, $5, 'member', now(), $6)`,
+          [regrantA, regrantB, userA, userB, doorId, adminId],
+        );
+        let list = JSON.parse(await (await fetchList()).text());
+        assert.deepEqual(list.userIds, [userBle.b], "A has access again; B is disabled");
+
+        // A grant that starts later does not restore access yet.
+        await pool.query("UPDATE access_grants SET valid_from = now() + interval '1 hour' WHERE grant_id = $1", [regrantA]);
+        list = JSON.parse(await (await fetchList()).text());
+        assert.deepEqual(list.userIds, [userBle.a, userBle.b].sort((x, y) => x - y));
+
+        // B enabled again with a valid grant: off the list too.
+        await pool.query("UPDATE users SET account_status = 'active', updated_at = now() WHERE user_id = $1", [userB]);
+        list = JSON.parse(await (await fetchList()).text());
+        assert.deepEqual(list.userIds, [userBle.a]);
+      } finally {
+        await pool.query("DELETE FROM access_grants WHERE grant_id = ANY($1)", [[regrantA, regrantB]]);
+        await pool.query("UPDATE users SET account_status = 'disabled', updated_at = now() WHERE user_id = $1", [userB]);
+      }
+    });
+
+    // Review of PR #38: never cut the list. More than 256 users is a 503; the door keeps its old list.
+    test("256 users are signed; 257 give 503 and nothing is signed", async () => {
+      await pool.query("UPDATE access_grants SET revoked_at = now() - interval '1 day' WHERE user_id = $1", [userA]);
+      await pool.query("UPDATE users SET updated_at = now() - interval '1 day' WHERE user_id = $1", [userB]);
+      const many = Array.from({ length: 257 }, () => randomUUID());
+      try {
+        await pool.query(
+          `INSERT INTO users (user_id, email, email_normalized, system_role)
+           SELECT id, 'cap-' || id || '@example.com', 'cap-' || id || '@example.com', 'member' FROM unnest($1::uuid[]) id`,
+          [many.slice(0, 256)],
+        );
+        await pool.query(
+          `INSERT INTO access_grants (grant_id, user_id, door_id, access_role, valid_from, granted_by_user_id,
+             grant_status, revoked_at)
+           SELECT gen_random_uuid(), id, $2, 'member', now() - interval '1 day', $3, 'revoked', now()
+           FROM unnest($1::uuid[]) id`,
+          [many.slice(0, 256), doorId, adminId],
+        );
+        const full = await fetchList();
+        assert.equal(full.status, 200);
+        assert.equal(JSON.parse(await full.text()).userIds.length, 256);
+
+        await pool.query(
+          "INSERT INTO users (user_id, email, email_normalized, system_role) VALUES ($1, $2, $2, 'member')",
+          [many[256], `cap-${many[256]}@example.com`],
+        );
+        await pool.query(
+          `INSERT INTO access_grants (grant_id, user_id, door_id, access_role, valid_from, granted_by_user_id,
+             grant_status, revoked_at) VALUES (gen_random_uuid(), $1, $2, 'member', now() - interval '1 day', $3, 'revoked', now())`,
+          [many[256], doorId, adminId],
+        );
+        const signs = ce.calls.filter((c) => c === "sign").length;
+        const over = await fetchList();
+        assert.equal(over.status, 503);
+        assert.equal((await over.json()).error.code, "REVOCATION_LIST_TOO_LARGE");
+        assert.equal(ce.calls.filter((c) => c === "sign").length, signs, "a cut list is never signed");
+      } finally {
+        await pool.query("DELETE FROM access_grants WHERE user_id = ANY($1)", [many]);
+        await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [many]);
+      }
     });
 
     test("a revoked device gets no answer (404)", async () => {
