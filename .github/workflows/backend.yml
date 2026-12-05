@@ -44,6 +44,8 @@ jobs:
       PGPASSWORD: postgres
       # The real CE security service (services/security) in development mode, for the *.ce.test.js files.
       CE_TEST_URL: http://localhost:8100
+      # Python with services/security's requirements (installed below) for door.e2e.ce.test.js (CE DoorSimulator).
+      CE_DOOR_SIM_PYTHON: python
     steps:
       - uses: actions/checkout@v4
 
