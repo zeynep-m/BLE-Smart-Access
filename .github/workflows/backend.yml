@@ -5,6 +5,7 @@ on:
     paths:
       - "services/backend/**"
       - "services/security/**"
+      - "services/analytics-assistant/**"
       - "contracts/api/openapi.yaml"
       - ".github/workflows/backend.yml"
   push:
@@ -12,6 +13,7 @@ on:
     paths:
       - "services/backend/**"
       - "services/security/**"
+      - "services/analytics-assistant/**"
       - ".github/workflows/backend.yml"
 
 permissions:
@@ -62,6 +64,15 @@ jobs:
           nohup python -m uvicorn ce_security.api.app:app --port 8100 > "$RUNNER_TEMP/ce-security.log" 2>&1 &
           for i in $(seq 1 30); do curl -sf http://localhost:8100/healthz && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/ce-security.log"; exit 1
+
+      # The real CE assistant service (services/analytics-assistant) for assistant.ce.test.js, which starts it
+      # itself pointed at a test backend. Own virtualenv so its packages do not clash with the security service.
+      - name: Install the CE assistant service
+        working-directory: services/analytics-assistant
+        run: |
+          python -m venv "$RUNNER_TEMP/assistant-venv"
+          "$RUNNER_TEMP/assistant-venv/bin/pip" install -r requirements.txt
+          echo "CE_ASSISTANT_PYTHON=$RUNNER_TEMP/assistant-venv/bin/python" >> "$GITHUB_ENV"
 
       - name: Validate openapi.yaml
         working-directory: .

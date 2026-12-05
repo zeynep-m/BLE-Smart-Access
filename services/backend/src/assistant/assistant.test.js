@@ -128,6 +128,10 @@ describe("POST /assistant/query", () => {
       [422, { detail: "bad role" }],
       [200, { answer: 5 }],
       [200, { answer: "ok", conversationId: randomUUID(), data: { doors: [] } }],
+      // grounded is optional, but a value that is not a boolean is malformed (review of #55)
+      [200, { answer: "ok", conversationId: randomUUID(), grounded: "yes" }],
+      [200, { answer: "ok", conversationId: randomUUID(), grounded: 1 }],
+      [200, { answer: "ok", conversationId: randomUUID(), grounded: null }],
     ]) {
       reply = () => [status, body];
       const res = await ask({ question: "q" });
