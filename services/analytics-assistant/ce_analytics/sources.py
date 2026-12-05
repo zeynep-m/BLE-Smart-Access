@@ -14,6 +14,9 @@ door event:
     reason     str                  AccessLog.reasonCode
     rssi       float | None         AccessLog.rssi
     source     "issuance"|"device"  AccessLog.source
+    time_source str                 AccessLog.timeSource: "device_uptime" (exact), "server_receipt" (door
+                                    record from before a power cut: `time` is the upload time, not the
+                                    access time, so features.py ignores its time of day), "server_clock"
 
 Risk scores travel the other way too: `score_job` writes them to the backend,
 which returns each one as `AccessLog.riskScore` (0-1, same scale as
@@ -36,7 +39,7 @@ from typing import Callable, Protocol
 
 import pandas as pd
 
-COLUMNS = ["event_id", "time", "user_id", "door_id", "event", "reason", "rssi", "source"]
+COLUMNS = ["event_id", "time", "user_id", "door_id", "event", "reason", "rssi", "source", "time_source"]
 PAGE_LIMIT = 200                      # contract: Limit parameter, maximum 200
 MAX_PAGES = 5_000                     # stops a backend that never ends its cursor
 
@@ -61,6 +64,8 @@ def from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame:
             "event_id": str(r["id"]), "time": when, "user_id": r.get("userId"), "door_id": r.get("doorId"),
             "event": str(r["decision"]).upper(), "reason": r.get("reasonCode") or "", "rssi": r.get("rssi"),
             "source": r.get("source", "device"),
+            # Older backends send no timeSource: their times count as exact.
+            "time_source": r.get("timeSource") or ("server_receipt" if r.get("occurredAt") is None else "device_uptime"),
         })
     df = pd.DataFrame(out, columns=COLUMNS)
     if df.empty:

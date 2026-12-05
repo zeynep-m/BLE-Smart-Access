@@ -67,8 +67,9 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://localhost:8100/healthz && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/ce-security.log"; exit 1
 
-      # The real CE assistant service (services/analytics-assistant) for assistant.ce.test.js, which starts it
-      # itself pointed at a test backend. Own virtualenv so its packages do not clash with the security service.
+      # CE's analytics code (services/analytics-assistant) for the *.ce.test.js files that run it against a test
+      # backend (score_job in power-cut.e2e.ce.test.js, the assistant service in assistant.ce.test.js).
+      # Own virtualenv so its packages do not clash with the security service.
       - name: Install the CE assistant service
         working-directory: services/analytics-assistant
         run: |
