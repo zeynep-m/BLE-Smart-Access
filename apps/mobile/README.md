@@ -50,6 +50,11 @@ to the advertised value, before reading a fresh challenge. The identifier is
 for matching the physical advertisement to the connected device only; it is
 not proof of authorization.
 
+Settings displays the signed-in account and provides Help and logout. The
+biometric, notification, haptics, reduce motion, and automatic opening controls
+are disabled because those features are not implemented. Device connection
+status and administrator contact are not available on the Settings screen yet.
+
 ## Development commands
 
 From this directory:
@@ -60,6 +65,7 @@ npm run start
 npm run ios
 npm run typecheck
 npm run test:auth
+npm run test:settings
 ```
 
 The authentication tests use Node.js 22.18 or newer for TypeScript type stripping.
