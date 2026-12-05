@@ -237,7 +237,9 @@ paths:
         `logs:read`. Only a scrypt hash of each secret is stored (`service_clients`, migration 0007); secrets are
         set with `node src/auth/set-service-secret.js <clientId>`. Replacing a secret or disabling a client stops
         its issued tokens at once. A service token is never accepted as a user token, and the other way round.
-        Five wrong secrets lock the client for 15 minutes (429).
+        Five wrong secrets for a client from one source address lock that client for that address for 15 minutes
+        (429); other addresses, such as the real CE service, still get tokens. CE services read the secret from
+        `CE_CLIENT_ID` / `CE_CLIENT_SECRET` (see services/backend/README.md).
       security: []
       requestBody:
         required: true
