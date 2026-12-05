@@ -558,9 +558,11 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     }
 
     // Changes older than the retention are deleted when a stream opens.
+    // The newest change is never deleted (fourth review of #52), so the old row is followed by a new one.
     const { rows: [old] } = await pool.query(
       `INSERT INTO live_log_changes (kind, ref_id, changed_at) VALUES ('access-log', $1, now() - interval '25 hours')
        RETURNING change_id::text AS id`, [gone]);
+    await insertEvent(doorA, deviceA, 92);
     const pruning = await ownStream({});
     try {
       await (await pruning.open(withToken())).next((e) => e.event === "ready");
@@ -569,6 +571,69 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     } finally {
       await pruning.stop();
     }
+  });
+
+  // Fourth review of #52. A pool whose row lookups wait `delays[n]` ms for the n-th lookup of an access_events row.
+  const slowLookups = (delays) => {
+    let n = 0;
+    return {
+      query: async (sql, params) => {
+        if (sql.includes("WHERE e.event_id = $1")) {
+          const wait = delays[n++] ?? 0;
+          if (wait) await new Promise((r) => setTimeout(r, wait));
+        }
+        return pool.query(sql, params);
+      },
+      connect: () => pool.connect(),
+    };
+  };
+  const ascending = (ids) => ids.every((id, i) => i === 0 || BigInt(id) > BigInt(ids[i - 1]));
+
+  test("a slow lookup of the first change does not let the next one overtake it (fourth review of #52)", async () => {
+    const own = await ownStream({ pool: slowLookups([400, 0]) });
+    try {
+      const events = await own.open(withToken(`&doorId=${doorA}`));
+      await events.next((e) => e.event === "ready");
+      const first = await insertEvent(doorA, deviceA, 300);
+      const second = await insertEvent(doorA, deviceA, 301);
+      await events.next((e) => e.event === "access-log" && e.data.id === `evt-${second}`);
+      const sent = events.events.concat().filter((e) => e.event === "access-log");
+      // `next` removed the second one; the first must already have been there, before it.
+      assert.deepEqual(sent.map((e) => e.data.id), [`evt-${first}`], "101 arrives before 102");
+    } finally {
+      await own.stop();
+    }
+  });
+
+  test("events kept during a slow replay follow it in id order, each once (fourth review of #52)", async () => {
+    // Lookup 1 = the replayed change (slow), 2 = first live change (slower), 3 = second live change.
+    const own = await ownStream({ pool: slowLookups([300, 400, 0]) });
+    try {
+      const start = (await pool.query("SELECT max(change_id)::text AS id FROM live_log_changes")).rows[0].id;
+      const missed = await insertEvent(doorA, deviceA, 310);
+      const events = await own.open(withToken(`&doorId=${doorA}&since=${start}`));
+      await events.next((e) => e.event === "ready");
+      const liveA = await insertEvent(doorA, deviceA, 311);
+      const liveB = await insertEvent(doorA, deviceA, 312);
+      const last = await events.next((e) => e.event === "access-log" && e.data.id === `evt-${liveB}`, 5000);
+      const sent = [...events.events.filter((e) => e.event === "access-log"), last];
+      assert.deepEqual(sent.map((e) => e.data.id), [`evt-${missed}`, `evt-${liveA}`, `evt-${liveB}`]);
+      assert.ok(ascending(sent.map((e) => e.id)), "SSE ids only go up");
+    } finally {
+      await own.stop();
+    }
+  });
+
+  test("a valid cursor with nothing newer replays nothing and does not ask for a reload (fourth review of #52)", async () => {
+    await insertEvent(doorA, deviceA, 320);
+    const latest = (await pool.query("SELECT max(change_id)::text AS id FROM live_log_changes")).rows[0].id;
+    const events = reader((await open(withToken(`&doorId=${doorA}&since=${latest}`))).response);
+    assert.equal((await events.next((e) => e.event === "ready")).data.lastChangeId, latest);
+    const next = await insertEvent(doorA, deviceA, 321);
+    const live = await events.next((e) => e.event === "access-log" && e.data.id === `evt-${next}`);
+    assert.ok(BigInt(live.id) > BigInt(latest));
+    assert.equal(events.events.filter((e) => e.event === "reload").length, 0, "up to date is not CURSOR_EXPIRED");
+    opened.forEach((c) => c.abort());
   });
 
   test("too many open streams for one admin gives 429", async () => {

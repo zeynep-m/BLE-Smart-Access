@@ -984,8 +984,11 @@ paths:
         - `access-log`: an `AccessLog` JSON object. `risk-update`: `{ logId, riskScore }` (latest score). Both
           carry an SSE `id:` (a change id, decimal string). Change ids grow in the order rows were written, not
           in occurred order: an offline log uploaded late or a new score for an old log gets a new, higher id.
+          Events are sent in change id order, replayed ones first, each once: the ids on one stream only go up.
         - `reload` `{ reason: "CURSOR_EXPIRED" | "TOO_MANY_CHANGES" }`: `since` cannot be replayed (older than
           24 h, or more than 1000 changes). Reload the list with `GET /access-logs`; the stream goes on.
+          A `since` with no newer changes is not expired: nothing is replayed and no `reload` is sent. The newest
+          change is never pruned, so the last id received stays a valid `since`.
         - `resync` `{ reason: "LISTENER_LOST" | "EVENT_LOAD_FAILED" }`: the backend lost its database listener,
           or could not read a changed row, so events may have been missed. The stream then closes; reconnect
           with `since`.
