@@ -114,6 +114,15 @@ def test_a_granted_credential_decision_and_its_door_event_are_scored_as_one_atte
     assert not any(f"dec-{i}" in sent for i in range(20))
 
 
+def test_credential_decisions_keep_no_rssi_for_the_model():
+    """A decision's rssi is the phone's measurement, not the door's (review of PR #81)."""
+    from ce_analytics.sources import from_access_logs, one_row_per_attempt
+    door = {**ROWS[0], "rssi": -70.0}
+    denied = issuance(ROWS[0], 1, "DENIED", "NO_PERMISSION") | {"rssi": -30.0}
+    frame = one_row_per_attempt(from_access_logs([door, denied]))
+    assert frame["rssi"].iloc[0] == -70.0 and pd.isna(frame["rssi"].iloc[1])
+
+
 def test_unknown_log_ids_are_reported_and_not_retried(tmp_path):
     state = tmp_path / "state.json"
     unknown = {ROWS[3]["id"], ROWS[10]["id"]}
