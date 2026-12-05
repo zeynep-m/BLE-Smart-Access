@@ -84,13 +84,13 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
        VALUES ($1, $2, $3, 'active', 1, 'ce-door-key/v2')`,
       [deviceId, doorId, `RSK-${tag}`],
     );
-    // seq 1 granted online, 2 denied far away, 3 granted offline (needs review)
+    // seq 1 granted online, 2 denied far away (from before a reboot: receipt time), 3 granted offline (needs review)
     await pool.query(
       `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, decision, reason_code,
-         occurred_at_device, rssi_dbm, offline_review_required) VALUES
-       ($4, $1, $2, 1, $3, 'granted', 'OK', '2026-11-25T08:00:00Z', -60, false),
-       ($5, $1, $2, 2, $3, 'denied', 'TOO_FAR', '2026-11-25T09:00:00Z', -91, false),
-       ($6, $1, $2, 3, $3, 'granted', 'OK', '2026-11-25T23:30:00Z', -58, true)`,
+         occurred_at_device, rssi_dbm, offline_review_required, time_source) VALUES
+       ($4, $1, $2, 1, $3, 'granted', 'OK', '2026-11-25T08:00:00Z', -60, false, 'device_uptime'),
+       ($5, $1, $2, 2, $3, 'denied', 'TOO_FAR', '2026-11-25T09:00:00Z', -91, false, 'server_receipt'),
+       ($6, $1, $2, 3, $3, 'granted', 'OK', '2026-11-25T23:30:00Z', -58, true, 'device_uptime')`,
       [doorId, deviceId, memberId, eventIds[1], eventIds[2], eventIds[3]],
     );
 
@@ -261,6 +261,7 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
       [1, 2, 3].map((s) => [bySeq[s].rssi, bySeq[s].offlineGrant, bySeq[s].reviewStatus, bySeq[s].riskScore]),
       [[-60, false, "not_required", 0.043], [-91, false, "not_required", 0.2], [-58, true, "pending", 0.91]],
     );
+    assert.deepEqual([1, 2, 3].map((s) => bySeq[s].timeSource), ["device_uptime", "server_receipt", "device_uptime"]);
     const risky = await call("GET", `/api/v1/access-logs?doorId=${doorId}&minRiskScore=0.5`, { as: adminToken });
     assert.deepEqual(risky.body.data.map((l) => l.seq), [3]);
     const pending = await call("GET", `/api/v1/access-logs?doorId=${doorId}&reviewStatus=pending`, { as: adminToken });
@@ -286,7 +287,7 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     assert.deepEqual(stored.rows, [{ event_id: null, score: "0.860" }]);
 
     const one = await call("GET", `/api/v1/access-logs/${dec}`, { as: adminToken });
-    assert.deepEqual([one.body.source, one.body.riskScore], ["issuance", 0.86]);
+    assert.deepEqual([one.body.source, one.body.riskScore, one.body.timeSource], ["issuance", 0.86, "server_clock"]);
     const risky = await call("GET", `/api/v1/access-logs?doorId=${doorId}&minRiskScore=0.5`, { as: adminToken });
     assert.deepEqual(risky.body.data.map((l) => l.id), [logId(3), dec]); // newest first: 23:30, 22:00
     const list = await call("GET", `/api/v1/risk/scores?doorId=${doorId}&minScore=0.8&from=2026-11-25T21:00:00Z&to=2026-11-25T23:00:00Z`, { as: adminToken });

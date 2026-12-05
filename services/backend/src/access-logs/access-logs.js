@@ -21,7 +21,7 @@ export const LOG_SELECT = `
   FROM (
     SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
            e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
-           e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id, r.score AS risk_score
+           e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id, r.score AS risk_score
     FROM access_events e
     LEFT JOIN LATERAL (
       SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
@@ -29,7 +29,7 @@ export const LOG_SELECT = `
     UNION ALL
     SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
            a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
-           a.client_rssi, false, NULL::timestamptz, NULL::uuid, ra.score
+           'server_clock'::text, a.client_rssi, false, NULL::timestamptz, NULL::uuid, ra.score
     FROM access_decisions a
     LEFT JOIN LATERAL (
       SELECT score FROM risk_scores rs WHERE rs.decision_id = a.decision_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
@@ -53,6 +53,7 @@ export function toApiLog(row) {
       id: `dec-${row.decision_seq}`,
       occurredAt: iso(row.occurred_at_device),
       receivedAt: iso(row.received_at_server),
+      timeSource: "server_clock",
       userId: row.user_id ?? null,
       userName: row.user_name ?? null,
       doorId: row.door_id ?? null,
@@ -72,6 +73,9 @@ export function toApiLog(row) {
     id: `evt-${row.event_id}`,
     occurredAt: iso(row.occurred_at_device),
     receivedAt: iso(row.received_at_server),
+    // How occurredAt was obtained (contracts/offline-sync "Time"). For server_receipt it is the upload time, not
+    // the access time, so time-of-day features must skip it (CE score_job, review of PR #38).
+    timeSource: row.time_source,
     userId: row.user_id,
     userName: row.user_name ?? null,
     doorId: row.door_id,
