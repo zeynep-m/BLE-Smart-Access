@@ -3,7 +3,7 @@
 //   node src/auth/set-service-secret.js ce-risk --disable
 // Uses the same POSTGRES_* variables as server.js. Only the scrypt hash is stored. Replacing the secret or
 // disabling the client bumps secret_version, so service tokens issued before stop working at once.
-// Give the secret to the CE service through its environment (e.g. BACKEND_CLIENT_SECRET), never commit it.
+// Give the secret to the CE service through its environment as CE_CLIENT_ID + CE_CLIENT_SECRET, never commit it.
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
 import { hashPassword } from "./passwords.js";

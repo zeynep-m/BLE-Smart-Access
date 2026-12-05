@@ -58,6 +58,27 @@ node src/auth/set-password.js user001@example.test "a long local password"
 npm start
 ```
 
+## CE service clients (SW-T33)
+
+CE services get backend tokens from `POST /api/v1/auth/service-token` with a client id and secret. Create
+(or replace) a secret with the `POSTGRES_*` values from `.env`; it is printed once and only its scrypt hash is stored:
+
+```sh
+node src/auth/set-service-secret.js ce-assistant   # or ce-risk, ce-policy-engine
+node src/auth/set-service-secret.js ce-risk --disable
+```
+
+Give it to the CE service through its environment, never commit it:
+
+| CE service | `CE_CLIENT_ID` | `CE_CLIENT_SECRET` | also |
+| --- | --- | --- | --- |
+| Analytics assistant (`services/analytics-assistant`, API) | `ce-assistant` (default) | secret printed for `ce-assistant` | `CE_BACKEND_URL` |
+| Risk score job (`ce_analytics.score_job`) | `ce-risk` (default) | secret printed for `ce-risk` | `CE_BACKEND_URL` |
+
+These are the names the CE code reads (`ce_analytics/api.py`, `score_job.py`, `contracts/api/ce-analytics-internal.md`).
+Replacing a secret or disabling a client stops tokens already issued at once. Five wrong secrets from one
+address lock that address (not the client) for 15 minutes, so a wrong caller cannot lock the real service out.
+
 The SW-T9 notification migration adds storage for recipient-scoped, read-state notifications. API routes and payloads remain governed by the SW-T4 contract. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`. If the database password in `.env` changes after the database has been initialized, recreate the local volume with `docker compose down -v` before starting it again.
 
 The notification endpoints are:
