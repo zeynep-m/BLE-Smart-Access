@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { createCeClient } from "../ce/client.js";
+import { createPermissionHandlers } from "../permissions/permissions.js";
 import { createDeviceRoutes } from "./device-routes.js";
 
 const dbUrl = process.env.TEST_DATABASE_URL;
@@ -150,6 +151,7 @@ describe("door end to end: backend + real CE + CE DoorSimulator", { skip }, () =
     await pool.query("DELETE FROM access_grants WHERE door_id = $1", [doorId]);
     await pool.query("DELETE FROM door_devices WHERE door_id = $1", [doorId]);
     await pool.query("DELETE FROM doors WHERE door_id = $1", [doorId]);
+    await pool.query("DELETE FROM admin_audit_events WHERE actor_user_id = $1", [adminId]);
     await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [[adminId, ...created]]);
     await pool.end();
   });
@@ -175,6 +177,47 @@ describe("door end to end: backend + real CE + CE DoorSimulator", { skip }, () =
     const later = await door.send({ op: "sync" });
     assert.ok(!later.revokedUserIds.includes(user.bleId));
     assert.equal((await present(old)).reason, "STALE_CHALLENGE", "the old credential is dead by then");
+  });
+
+  // Review of PR #36 / #38: narrowing an existing permission in place (no revoke), through the real PATCH code.
+  test("narrowing a permission: a credential issued before it no longer opens the door after the sync", async () => {
+    const user = await addUser();
+    const grantId = await addGrant(user.id); // 24/7
+    const old = await credential(user);
+    assert.equal(old.decision, "GRANTED");
+    const versionBefore = Number((await pool.query("SELECT policy_version FROM door_devices WHERE device_id = $1", [deviceId])).rows[0].policy_version);
+
+    const permissions = createPermissionHandlers({ pool });
+    const res = await permissions.update({ id: grantId, body: { schedule: notToday() }, actor: { id: adminId } });
+    assert.deepEqual(res.body.schedule.days, notToday().days);
+    const versionAfter = Number((await pool.query("SELECT policy_version FROM door_devices WHERE device_id = $1", [deviceId])).rows[0].policy_version);
+    assert.equal(versionAfter, versionBefore + 1, "the door gets a new revocation-list version");
+
+    const sync = await door.send({ op: "sync" });
+    assert.equal(sync.ok, true, sync.error);
+    assert.ok(sync.revokedUserIds.includes(user.bleId), "listed while a credential from the old rules may live");
+    assert.deepEqual(await present(old), { ok: false, reason: "REVOKED", offline: false });
+    const fresh = await credential(user);
+    assert.deepEqual([fresh.decision, fresh.reason_code], ["DENIED", "OUTSIDE_SCHEDULE"], "the new rules apply to new requests");
+
+    // After 90 s no credential from the old rules is alive: the user leaves the list (the grant is still active).
+    await pool.query("UPDATE access_grants SET restricted_at = now() - interval '2 minutes' WHERE grant_id = $1", [grantId]);
+    await door.send({ op: "advance", ms: 61_000 });
+    const later = await door.send({ op: "sync" });
+    assert.ok(!later.revokedUserIds.includes(user.bleId));
+    assert.equal((await present(old)).reason, "STALE_CHALLENGE");
+  });
+
+  test("without the narrowing fix the old credential would still open the door (control)", async () => {
+    // Same setup, but the schedule is changed directly in the database without restricted_at or a version bump:
+    // the door gets no new list and lets the old credential in. This is what the fix above prevents.
+    const user = await addUser();
+    const grantId = await addGrant(user.id);
+    const old = await credential(user);
+    await pool.query("UPDATE access_grants SET schedule_rule = $2 WHERE grant_id = $1", [grantId, JSON.stringify(notToday())]);
+    const sync = await door.send({ op: "sync" });
+    assert.ok(!sync.revokedUserIds.includes(user.bleId));
+    assert.equal((await present(old)).ok, true);
   });
 
   test("overflow with offline mode enabled: no list is signed, and a revoked user still gets in only within 60 s", async () => {
