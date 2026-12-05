@@ -41,20 +41,26 @@ const hasServiceClaims = (claims) =>
 
 // store: { findServiceClient(clientId) -> { clientId, secretHash, secretVersion, status } | null,
 //          recordServiceToken(clientId, at) }
+// Failed secrets are counted per client AND source address, so someone guessing secrets from one
+// address cannot lock the real CE service out (it calls from another address and still gets tokens).
+// The source is the TCP peer address: the backend is not behind a reverse proxy, so X-Forwarded-For
+// is not trusted (anyone could set it).
 export function createServiceTokenService({ store, keys, now = () => new Date(), limiter = createLoginLimiter({ now: () => now().getTime() }) }) {
   const nowSeconds = () => Math.floor(now().getTime() / 1000);
 
   return {
-    async issue(body) {
+    // source: the caller's address (request.socket.remoteAddress).
+    async issue(body, { source = "unknown" } = {}) {
       const { clientId, clientSecret } = validate(body);
-      limiter.check(`service:${clientId}`);
+      const limitKey = `service:${clientId}:${source}`;
+      limiter.check(limitKey);
       const client = await store.findServiceClient(clientId);
       const secretOk = await verifyPassword(clientSecret, client?.secretHash ?? DUMMY_HASH);
       if (!client || !secretOk || client.status !== "active") {
-        limiter.fail(`service:${clientId}`);
+        limiter.fail(limitKey);
         throw tokenInvalid("Client id or secret is wrong");
       }
-      limiter.reset(`service:${clientId}`);
+      limiter.reset(limitKey);
       const issuedAt = nowSeconds();
       const scope = SERVICE_SCOPES[clientId].join(" ");
       const accessToken = keys.sign({
