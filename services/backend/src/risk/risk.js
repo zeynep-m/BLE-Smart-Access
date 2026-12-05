@@ -18,6 +18,8 @@ const LABELS = ["normal", "suspicious", "anomalous"];
 const FIELDS = ["logId", "score", "label", "topFactors", "scoredAt", "modelVersion"];
 // Door events are `evt-<access_events.event_id>` (review of PR #36: bleId + seq repeats after a device replacement).
 const DOOR_LOG_ID = /^evt-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+// Credential decisions (access_decisions.decision_seq, migration 0010) can be scored too (migration 0012).
+const DECISION_LOG_ID = /^dec-([0-9]{1,18})$/;
 const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 export function createClientRateLimiter({ max, windowMs }, now = () => Date.now()) {
@@ -115,44 +117,57 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
   return {
     // Returns { stored, rejected }.
     async store(scores, clientId) {
-      // Map API log ids to access_events. Only door events exist so far; dec-<n> comes with access_decisions.
-      const lookup = [...new Set(scores.map((s) => s.logId).filter((id) => DOOR_LOG_ID.test(id)))];
-      const eventOf = new Map();
-      if (lookup.length) {
+      // Map API log ids to their rows: evt-<event_id> (door event) or dec-<n> (credential decision, review of #61).
+      const events = [...new Set(scores.map((s) => s.logId).filter((id) => DOOR_LOG_ID.test(id)))];
+      const decisions = [...new Set(scores.map((s) => s.logId).filter((id) => DECISION_LOG_ID.test(id)))];
+      const targetOf = new Map(); // logId -> { event_id } | { decision_id }
+      if (events.length) {
         const { rows } = await pool.query(
           `SELECT x.log_id, e.event_id
            FROM unnest($1::text[], $2::uuid[]) AS x(log_id, event_id)
            JOIN access_events e ON e.event_id = x.event_id`,
-          [lookup, lookup.map((id) => DOOR_LOG_ID.exec(id)[1])],
+          [events, events.map((id) => DOOR_LOG_ID.exec(id)[1])],
         );
-        for (const row of rows) eventOf.set(row.log_id, row.event_id);
+        for (const row of rows) targetOf.set(row.log_id, { event_id: row.event_id });
+      }
+      if (decisions.length) {
+        const { rows } = await pool.query(
+          `SELECT x.log_id, a.decision_id
+           FROM unnest($1::text[], $2::bigint[]) AS x(log_id, seq)
+           JOIN access_decisions a ON a.decision_seq = x.seq`,
+          [decisions, decisions.map((id) => DECISION_LOG_ID.exec(id)[1])],
+        );
+        for (const row of rows) targetOf.set(row.log_id, { decision_id: row.decision_id });
       }
       const rejected = [];
       const known = [];
       for (const s of scores) {
-        if (eventOf.has(s.logId)) known.push(s);
+        if (targetOf.has(s.logId)) known.push(s);
         else rejected.push({ logId: s.logId, reason: "UNKNOWN_LOG" });
       }
-      if (known.length) {
+      // One statement per upsert key: (event_id, model_version) or (decision_id, model_version).
+      for (const [column, constraint] of [["event_id", "risk_scores_event_model_key"], ["decision_id", "risk_scores_decision_model_key"]]) {
+        const rows = known.filter((s) => targetOf.get(s.logId)[column]);
+        if (!rows.length) continue;
         await pool.query(
-          `INSERT INTO risk_scores (risk_score_id, event_id, log_id, model_version, score, label, top_factors,
+          `INSERT INTO risk_scores (risk_score_id, ${column}, log_id, model_version, score, label, top_factors,
              scored_at, scored_by_client)
            SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::numeric[], $6::text[],
              $7::jsonb[], $8::timestamptz[], $9::text[])
-           ON CONFLICT ON CONSTRAINT risk_scores_event_model_key DO UPDATE SET
+           ON CONFLICT ON CONSTRAINT ${constraint} DO UPDATE SET
              log_id = EXCLUDED.log_id, score = EXCLUDED.score, label = EXCLUDED.label,
              top_factors = EXCLUDED.top_factors, scored_at = EXCLUDED.scored_at,
              scored_by_client = EXCLUDED.scored_by_client, received_at = now()`,
           [
-            known.map(() => randomUUID()),
-            known.map((s) => eventOf.get(s.logId)),
-            known.map((s) => s.logId),
-            known.map((s) => s.modelVersion),
-            known.map((s) => s.score),
-            known.map((s) => s.label),
-            known.map((s) => JSON.stringify(s.topFactors)),
-            known.map((s) => s.scoredAt),
-            known.map(() => clientId),
+            rows.map(() => randomUUID()),
+            rows.map((s) => targetOf.get(s.logId)[column]),
+            rows.map((s) => s.logId),
+            rows.map((s) => s.modelVersion),
+            rows.map((s) => s.score),
+            rows.map((s) => s.label),
+            rows.map((s) => JSON.stringify(s.topFactors)),
+            rows.map((s) => s.scoredAt),
+            rows.map(() => clientId),
           ],
         );
       }
@@ -176,15 +191,18 @@ export function createRiskHandlers({ pool, now = () => new Date() }) {
       const p = params();
       const where = [`r.score >= ${p.add(q.minScore ?? 0.7)}`];
       if (cursor) where.push(`(r.score, r.risk_score_id) < (${p.add(cursor.score)}::numeric, ${p.add(cursor.id)}::uuid)`);
-      if (q.from) where.push(`e.occurred_at_device >= ${p.add(q.from)}`);
-      if (q.to) where.push(`e.occurred_at_device < ${p.add(q.to)}`);
-      if (q.userId) where.push(`e.user_id = ${p.add(q.userId)}`);
-      if (q.doorId) where.push(`e.door_id = ${p.add(q.doorId)}`);
+      if (q.from) where.push(`coalesce(e.occurred_at_device, a.evaluated_at) >= ${p.add(q.from)}`);
+      if (q.to) where.push(`coalesce(e.occurred_at_device, a.evaluated_at) < ${p.add(q.to)}`);
+      if (q.userId) where.push(`coalesce(e.user_id, a.user_id) = ${p.add(q.userId)}`);
+      if (q.doorId) where.push(`coalesce(e.door_id, a.door_id) = ${p.add(q.doorId)}`);
+      // The latest score of each door event or decision.
       const { rows } = await pool.query(
         `SELECT r.* FROM (
-           SELECT DISTINCT ON (event_id) * FROM risk_scores ORDER BY event_id, scored_at DESC, received_at DESC
+           SELECT DISTINCT ON (coalesce(event_id, decision_id)) * FROM risk_scores
+           ORDER BY coalesce(event_id, decision_id), scored_at DESC, received_at DESC
          ) r
-         JOIN access_events e ON e.event_id = r.event_id
+         LEFT JOIN access_events e ON e.event_id = r.event_id
+         LEFT JOIN access_decisions a ON a.decision_id = r.decision_id
          WHERE ${where.join(" AND ")}
          ORDER BY r.score DESC, r.risk_score_id DESC
          LIMIT ${p.add(q.limit + 1)}`,

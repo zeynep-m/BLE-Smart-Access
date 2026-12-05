@@ -146,4 +146,12 @@ describe("door credential flow against the real CE security service", { skip: sk
     );
     assert.deepEqual(rows.rows.map((r) => r.reason_code), ["NO_PERMISSION", "OUTSIDE_SCHEDULE"]);
   });
+
+  // Review of PR #61: an unknown door bleId is DOOR_UNKNOWN from the real engine, not INVALID_REQUEST.
+  test("an unknown door bleId or UUID gives DOOR_UNKNOWN from the real CE service", async () => {
+    for (const door of [4_294_967_295, randomUUID()]) {
+      const res = await ask(strangerId, { doorId: door, deviceChallenge: randomBytes(16).toString("base64url") });
+      assert.deepEqual([res.status, res.body.reasonCode], [403, "DOOR_UNKNOWN"], String(door));
+    }
+  });
 });

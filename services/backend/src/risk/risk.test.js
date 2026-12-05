@@ -123,6 +123,7 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
   after(async () => {
     if (!pool) return;
     await pool.query("DELETE FROM access_events WHERE door_id = $1", [doorId]); // cascades to risk_scores
+    await pool.query("DELETE FROM access_decisions WHERE door_id = $1", [doorId]); // and these too
     await pool.query("DELETE FROM door_devices WHERE door_id = $1", [doorId]);
     await pool.query("DELETE FROM doors WHERE door_id = $1", [doorId]);
     await pool.query("DELETE FROM refresh_tokens WHERE user_id = ANY($1)", [[adminId, memberId]]);
@@ -146,13 +147,13 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
         score(logId(2), { score: 0.62 }),
         score(logId(3), { score: 0.91, label: "anomalous", topFactors: ["unusual time of day", "offline grant"] }),
         score(logId(99)),
-        score("dec-17"),
+        score("dec-999999999999999"),
       ],
     });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, {
       stored: 3,
-      rejected: [{ logId: logId(99), reason: "UNKNOWN_LOG" }, { logId: "dec-17", reason: "UNKNOWN_LOG" }],
+      rejected: [{ logId: logId(99), reason: "UNKNOWN_LOG" }, { logId: "dec-999999999999999", reason: "UNKNOWN_LOG" }],
     });
     const { rows } = await pool.query(
       `SELECT log_id, score::text, label, top_factors, scored_by_client FROM risk_scores r
@@ -220,6 +221,32 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     assert.deepEqual(risky.body.data.map((l) => l.seq), [3]);
     const pending = await call("GET", `/api/v1/access-logs?doorId=${doorId}&reviewStatus=pending`, { as: adminToken });
     assert.deepEqual(pending.body.data.map((l) => l.seq), [3]);
+  });
+
+  // Review of PR #61: dec-<n> entries are in the access logs, so the risk job can score them.
+  test("credential decisions (dec-<n>) can be scored and show in the access logs, the score list and the filters", async () => {
+    const { rows } = await pool.query(
+      `INSERT INTO access_decisions (decision_id, user_id, door_id, decision, reason_code, evaluated_at)
+       VALUES (gen_random_uuid(), $1, $2, 'denied', 'OUTSIDE_SCHEDULE', '2026-11-25T22:00:00Z') RETURNING decision_seq`,
+      [memberId, doorId],
+    );
+    const dec = `dec-${rows[0].decision_seq}`;
+    const write = await call("POST", "/api/v1/risk/scores", { as: riskToken, body: [score(dec, { score: 0.88, label: "anomalous" })] });
+    assert.deepEqual(write.body, { stored: 1, rejected: [] });
+    // Again with the same model version: replaced, not added.
+    await call("POST", "/api/v1/risk/scores", { as: riskToken, body: [score(dec, { score: 0.86, label: "anomalous" })] });
+    const stored = await pool.query(
+      "SELECT event_id, score::text FROM risk_scores r JOIN access_decisions a USING (decision_id) WHERE a.decision_seq = $1",
+      [rows[0].decision_seq],
+    );
+    assert.deepEqual(stored.rows, [{ event_id: null, score: "0.860" }]);
+
+    const one = await call("GET", `/api/v1/access-logs/${dec}`, { as: adminToken });
+    assert.deepEqual([one.body.source, one.body.riskScore], ["issuance", 0.86]);
+    const risky = await call("GET", `/api/v1/access-logs?doorId=${doorId}&minRiskScore=0.5`, { as: adminToken });
+    assert.deepEqual(risky.body.data.map((l) => l.id), [logId(3), dec]); // newest first: 23:30, 22:00
+    const list = await call("GET", `/api/v1/risk/scores?doorId=${doorId}&minScore=0.8&from=2026-11-25T21:00:00Z&to=2026-11-25T23:00:00Z`, { as: adminToken });
+    assert.deepEqual(list.body.data.map((s) => [s.logId, s.score]), [[dec, 0.86]]);
   });
 
   test("more than the per-client limit in a minute gives 429", async () => {

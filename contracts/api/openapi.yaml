@@ -26,8 +26,11 @@ info:
 
     Changes in 0.3.5 (access logs show credential decisions):
     - `GET /access-logs`, `GET /access-logs/{logId}` and the live stream include `source: issuance` entries
-      (`dec-<n>`, one per `POST /access/credentials` decision) next to door events. Issuance entries have no `seq`,
-      no risk score and never need a review; `doorId` is null when the door was unknown.
+      (`dec-<n>`, one per `POST /access/credentials` decision) next to door events. Issuance entries have no `seq`
+      and never need a review; `doorId` is null when the door was unknown.
+    - Review of PR #61: `POST /risk/scores` accepts `dec-<n>` as well as `evt-<eventId>`, so issuance entries carry
+      a `riskScore` once CE scores them (`minRiskScore` and `GET /risk/scores` include them).
+    - Review of PR #61: an unknown door `bleId` is answered `DOOR_UNKNOWN` (as for an unknown UUID).
     - `CredentialRequest.deviceChallenge` comes from the challenge characteristic (ADR-0004), not the advertisement.
     - `GET /me/access-logs` is implemented: the caller's own entries, both sources; `riskScore` and `reviewedBy` are null.
 
@@ -2065,7 +2068,9 @@ components:
       type: object
       required: [logId, score, label, topFactors, scoredAt, modelVersion]
       properties:
-        logId: { type: string }
+        logId:
+          type: string
+          description: '`evt-<eventId>` (door event) or `dec-<n>` (credential decision), as `AccessLog.id`'
         score:
           type: number
           minimum: 0

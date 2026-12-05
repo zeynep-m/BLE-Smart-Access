@@ -70,18 +70,13 @@ export function createLogStream({
       const { rows } = await pool.query(`${LOG_SELECT} WHERE l.event_id = $1`, [eventId]);
       return rows[0] && { doorId: rows[0].door_id, event: "access-log", data: toApiLog(rows[0]) };
     }
-    const { rows } = await pool.query(
-      `SELECT e.door_id, e.device_sequence, (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id,
-              (SELECT score FROM risk_scores r WHERE r.event_id = e.event_id
-               ORDER BY r.scored_at DESC, r.received_at DESC LIMIT 1) AS score
-       FROM access_events e JOIN doors d ON d.door_id = e.door_id WHERE e.event_id = $1`,
-      [eventId],
-    );
+    // A door event or a credential decision (migration 0012): the same row the access logs show.
+    const { rows } = await pool.query(`${LOG_SELECT} WHERE l.event_id = $1`, [eventId]);
     const row = rows[0];
     return row && {
       doorId: row.door_id,
       event: "risk-update",
-      data: { logId: `evt-${eventId}`, riskScore: row.score == null ? null : Number(row.score) },
+      data: { logId: toApiLog(row).id, riskScore: row.risk_score == null ? null : Number(row.risk_score) },
     };
   }
 

@@ -30,37 +30,61 @@ describe("credential request input", () => {
 });
 
 // Stand-in for POST /internal/v1/access/check: GRANTED when the context has an active user, an active door
-// with a device, an active grant and no outstanding credential.
+// with a device, an active grant and no outstanding credential. The credential has the real 80-byte layout
+// (contracts/credentials) with a random tag; `state.tamper` changes one field of a GRANTED reply, and
+// `state.duringCheck` runs while CE is "deciding".
 function fakeCe() {
-  const state = { mode: "normal", requests: [] };
+  const state = { mode: "normal", requests: [], tamper: null, duringCheck: null };
   return {
     state,
     async checkAccess(req) {
       state.requests.push(req);
       if (state.mode === "down") throw new CeError(500, null);
+      if (state.duringCheck) {
+        const hook = state.duringCheck;
+        state.duringCheck = null;
+        await hook(req);
+      }
       const now = new Date();
       const deny = (reason) => ({ decision: "DENIED", reason_code: reason, evaluated_at: now.toISOString(), detail: "test" });
+      if (!/^[0-9a-f-]{36}$/.test(req.doorId)) return deny("INVALID_REQUEST"); // like the real engine
       const { user, door, grants, outstanding_credential: out } = req.context;
       if (!user) return deny("USER_UNKNOWN");
       if (user.account_status !== "active") return deny("USER_INACTIVE");
       if (!door || door.door_status !== "active" || door.device_status !== "active") return deny("DOOR_UNKNOWN");
-      if (!grants.some((g) => g.grant_status === "active")) return deny("NO_PERMISSION");
+      const live = grants.filter((g) => g.grant_status === "active");
+      if (!live.length) return deny("NO_PERMISSION");
       if (state.mode !== "race" && out && Date.parse(out.expires_at) > now) return deny("OUTSTANDING_CREDENTIAL");
       const nonce = randomBytes(16);
       const hex = nonce.toString("hex");
       const uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-      const expires = new Date(now.getTime() + 60_000);
-      const blob = state.mode === "bad-blob" ? "short" : randomBytes(80).toString("base64url");
-      return {
+      const issued = new Date(Math.floor(now.getTime() / 1000) * 1000);
+      const expires = new Date(issued.getTime() + 60_000);
+      const challengeBytes = Buffer.from(req.deviceChallenge, "base64url");
+      const raw = Buffer.alloc(80);
+      raw[0] = 1;
+      raw.writeUInt32BE(user.ble_id, 2);
+      raw.writeUInt32BE(door.ble_id, 6);
+      challengeBytes.copy(raw, 10);
+      nonce.copy(raw, 26);
+      raw.writeUInt32BE(issued.getTime() / 1000, 42);
+      raw.writeUInt16BE(60, 46);
+      randomBytes(32).copy(raw, 48);
+      const reply = {
         decision: "GRANTED", reason_code: "OK", evaluated_at: now.toISOString(),
-        credential: { credential_id: hex, door_id: door.door_id, issued_at: now.toISOString(), expires_at: expires.toISOString(), blob },
-        matched_grant_id: grants[0].grant_id,
+        credential: {
+          credential_id: hex, door_id: door.door_id, issued_at: issued.toISOString(), expires_at: expires.toISOString(),
+          blob: state.mode === "bad-blob" ? "short" : raw.toString("base64url"),
+        },
+        matched_grant_id: live[0].grant_id,
         issuance: {
           credential_id: uuid, user_id: user.user_id, door_id: door.door_id, device_id: door.device_id,
-          challenge_digest: createHash("sha256").update(req.deviceChallenge).digest("hex"),
-          issued_at: now.toISOString(), expires_at: expires.toISOString(), policy_version: door.policy_version, key_id: "ce-door-key/v1",
+          challenge_digest: createHash("sha256").update(challengeBytes).digest("hex"),
+          issued_at: issued.toISOString(), expires_at: expires.toISOString(), policy_version: door.policy_version, key_id: "ce-door-key/v1",
         },
       };
+      if (state.tamper) state.tamper(reply, raw);
+      return reply;
     },
   };
 }
@@ -132,6 +156,8 @@ describe("POST /api/v1/access/credentials (PostgreSQL)", { skip: !url && "TEST_D
 
   beforeEach(() => {
     ce.state.mode = "normal";
+    ce.state.tamper = null;
+    ce.state.duringCheck = null;
   });
 
   after(async () => {
@@ -178,7 +204,7 @@ describe("POST /api/v1/access/credentials (PostgreSQL)", { skip: !url && "TEST_D
       [userId],
     );
     assert.deepEqual(issued.rows, [{
-      credential_status: "issued", digest: createHash("sha256").update(c).digest("hex"), key_id: "ce-door-key/v1", v: 3,
+      credential_status: "issued", digest: createHash("sha256").update(Buffer.from(c, "base64url")).digest("hex"), key_id: "ce-door-key/v1", v: 3,
     }]);
     const rows = await decisions();
     assert.deepEqual(rows.map((r) => [r.decision, r.reason_code, r.client_rssi]), [["granted", "OK", -61]]);
@@ -240,6 +266,142 @@ describe("POST /api/v1/access/credentials (PostgreSQL)", { skip: !url && "TEST_D
     }
     const n = await pool.query("SELECT count(*)::int AS n FROM credential_issuances WHERE user_id = $1", [userId]);
     assert.equal(n.rows[0].n, 0);
+  });
+
+  // Review of PR #61: a bleId that matches no door must give DOOR_UNKNOWN, not INVALID_REQUEST.
+  test("an unknown door bleId goes to CE as the nil UUID with door null: DOOR_UNKNOWN", async () => {
+    const res = await ask({ doorId: 4_294_967_295, deviceChallenge: challenge() });
+    assert.deepEqual([res.status, res.body.reasonCode], [403, "DOOR_UNKNOWN"]);
+    const sent = ce.state.requests.at(-1);
+    assert.equal(sent.doorId, "00000000-0000-0000-0000-000000000000");
+    assert.equal(sent.context.door, null);
+  });
+
+  // Review of PR #61: every field of a GRANTED reply must match the request before it is stored or sent.
+  test("a GRANTED reply that does not match the request gives 503 and stores nothing", async () => {
+    await clearIssued();
+    const reblob = (reply, raw, edit) => {
+      edit(raw);
+      reply.credential.blob = raw.toString("base64url");
+    };
+    const shift = (t, ms) => new Date(Date.parse(t) + ms).toISOString();
+    const cases = {
+      "credential for another door": (r) => { r.credential.door_id = randomUUID(); },
+      "issuance for another user": (r) => { r.issuance.user_id = strangerId; },
+      "issuance for another device": (r) => { r.issuance.device_id = randomUUID(); },
+      "another policy version": (r) => { r.issuance.policy_version += 1; },
+      "unknown matched grant": (r) => { r.matched_grant_id = randomUUID(); },
+      "empty key id": (r) => { r.issuance.key_id = ""; },
+      "digest of another challenge": (r) => { r.issuance.challenge_digest = createHash("sha256").update(randomBytes(16)).digest("hex"); },
+      "issuance id differs from credential id": (r) => { r.issuance.credential_id = randomUUID(); },
+      "blob carries another challenge": (r, raw) => reblob(r, raw, (b) => randomBytes(16).copy(b, 10)),
+      "blob carries another user": (r, raw) => reblob(r, raw, (b) => b.writeUInt32BE(b.readUInt32BE(2) + 1, 2)),
+      "blob carries another door": (r, raw) => reblob(r, raw, (b) => b.writeUInt32BE(b.readUInt32BE(6) + 1, 6)),
+      "blob carries another nonce": (r, raw) => reblob(r, raw, (b) => randomBytes(16).copy(b, 26)),
+      "blob version 2": (r, raw) => reblob(r, raw, (b) => { b[0] = 2; }),
+      "blob ttl of a day": (r, raw) => reblob(r, raw, (b) => b.writeUInt16BE(65_535, 46)),
+      "issued_at not a time": (r) => { r.issuance.issued_at = "yesterday"; },
+      "time without offset": (r) => { r.credential.expires_at = r.credential.expires_at.replace("Z", ""); },
+      "credential and issuance times differ": (r) => { r.credential.expires_at = shift(r.credential.expires_at, 1000); },
+      "lifetime of an hour": (r) => {
+        r.credential.expires_at = shift(r.credential.issued_at, 3_600_000);
+        r.issuance.expires_at = r.credential.expires_at;
+      },
+      "expires before issued": (r) => {
+        r.credential.expires_at = shift(r.credential.issued_at, -1000);
+        r.issuance.expires_at = r.credential.expires_at;
+      },
+      "issued ten minutes ago": (r, raw) => {
+        for (const o of [r.credential, r.issuance]) {
+          o.issued_at = shift(o.issued_at, -600_000);
+          o.expires_at = shift(o.expires_at, -600_000);
+        }
+        reblob(r, raw, (b) => b.writeUInt32BE(b.readUInt32BE(42) - 600, 42));
+      },
+    };
+    for (const [name, tamper] of Object.entries(cases)) {
+      ce.state.tamper = tamper;
+      const res = await ask({ doorId, deviceChallenge: challenge() });
+      assert.equal(res.status, 503, name);
+    }
+    const n = await pool.query("SELECT count(*)::int AS n FROM credential_issuances WHERE user_id = $1", [userId]);
+    assert.equal(n.rows[0].n, 0);
+    // The untouched reply is still accepted.
+    ce.state.tamper = null;
+    assert.equal((await ask({ doorId, deviceChallenge: challenge() })).status, 201);
+    await clearIssued();
+  });
+
+  // Review of PR #61: revocation while CE is deciding. The backend locks the user, grant, door and device and
+  // checks them before storing; a change means CE is asked again with the new context.
+  describe("revocation while CE decides", () => {
+    const revoke = (db) =>
+      db.query("UPDATE access_grants SET grant_status = 'revoked', revoked_at = now() WHERE user_id = $1 AND door_id = $2", [userId, doorId])
+        .then(() => db.query("UPDATE door_devices SET policy_version = policy_version + 1 WHERE device_id = $1", [deviceId]));
+    const restore = async () => {
+      await pool.query("DELETE FROM access_grants WHERE user_id = $1 AND door_id = $2", [userId, doorId]);
+      await pool.query(
+        `INSERT INTO access_grants (grant_id, user_id, door_id, access_role, valid_from, granted_by_user_id)
+         VALUES ($1, $2, $3, 'member', now() - interval '1 day', $4)`,
+        [randomUUID(), userId, doorId, adminId],
+      );
+      await pool.query("UPDATE users SET account_status = 'active', updated_at = now() WHERE user_id = $1", [userId]);
+      await clearIssued();
+    };
+    const issuedCount = () =>
+      pool.query("SELECT count(*)::int AS n FROM credential_issuances WHERE user_id = $1", [userId]).then((r) => r.rows[0].n);
+    const lastDecision = () =>
+      pool.query("SELECT decision, reason_code FROM access_decisions WHERE user_id = $1 ORDER BY decision_seq DESC LIMIT 1", [userId])
+        .then((r) => r.rows[0]);
+
+    test("grant revoked after the context was read: no credential, CE asked again, NO_PERMISSION", async () => {
+      try {
+        const before = ce.state.requests.length;
+        ce.state.duringCheck = () => revoke(pool);
+        const res = await ask({ doorId, deviceChallenge: challenge() });
+        assert.deepEqual([res.status, res.body.reasonCode], [403, "NO_PERMISSION"]);
+        assert.equal(ce.state.requests.length - before, 2, "second decision with the new context");
+        assert.equal(await issuedCount(), 0);
+        assert.deepEqual(await lastDecision(), { decision: "denied", reason_code: "NO_PERMISSION" });
+      } finally {
+        await restore();
+      }
+    });
+
+    test("user disabled while CE decides: USER_INACTIVE", async () => {
+      try {
+        ce.state.duringCheck = () =>
+          pool.query("UPDATE users SET account_status = 'disabled', updated_at = now() WHERE user_id = $1", [userId]);
+        const res = await ask({ doorId, deviceChallenge: challenge() });
+        assert.deepEqual([res.status, res.body.reasonCode], [403, "USER_INACTIVE"]);
+        assert.equal(await issuedCount(), 0);
+      } finally {
+        await restore();
+      }
+    });
+
+    test("a revoke transaction still open: issuance waits for it, then is denied", async () => {
+      const admin = await pool.connect();
+      try {
+        await admin.query("BEGIN");
+        await revoke(admin); // not committed yet: the request reads the old context and CE grants
+        let settled = false;
+        const pending = ask({ doorId, deviceChallenge: challenge() }).then((r) => {
+          settled = true;
+          return r;
+        });
+        await new Promise((r) => setTimeout(r, 400));
+        assert.equal(settled, false, "the issuance waits on the grant row lock");
+        await admin.query("COMMIT");
+        const res = await pending;
+        assert.deepEqual([res.status, res.body.reasonCode], [403, "NO_PERMISSION"]);
+        assert.equal(await issuedCount(), 0);
+      } finally {
+        await admin.query("ROLLBACK").catch(() => {});
+        admin.release();
+        await restore();
+      }
+    });
   });
 
   test("requests are rate limited per user (429)", async () => {

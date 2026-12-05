@@ -5,19 +5,30 @@
 //   3. on GRANTED stores the issuance (one 'issued' row per user, migration 0010) and returns the 80-byte blob;
 //   4. records every decision, GRANTED or DENIED, in access_decisions.
 // The decision comes only from CE; the backend never grants on its own, and any CE problem is a 503, never a grant.
-import { randomUUID } from "node:crypto";
+// Review of PR #61: the context is read before CE decides, so step 3 locks the user, the matched grant, the door
+// and its device and checks they are unchanged; if an admin revoked something meanwhile, the whole request runs
+// again with the new context (CE then denies). Every GRANTED reply is checked field by field before it is used.
+import { createHash, randomUUID } from "node:crypto";
 import { forbidden, validationFailed } from "../auth/errors.js";
 import { readJson, sendError, sendJson } from "../auth/http.js";
 import { requireAuth } from "../auth/middleware.js";
 import { createRateLimiter } from "../assistant/assistant.js";
 import { ceUnavailable, createCeClient } from "../ce/client.js";
 import { inTransaction } from "../lib/db.js";
-import { isUuid, rejectUnknown } from "../lib/query.js";
+import { isTimestamp, isUuid, rejectUnknown } from "../lib/query.js";
 
 const PATH = "/api/v1/access/credentials";
 const CHALLENGE = /^[A-Za-z0-9_-]{22}$/;
 const CREDENTIAL_HEX = /^[0-9a-f]{32}$/;
 const BLOB = /^[A-Za-z0-9_-]{107}$/;
+const KEY_ID = /^[\x21-\x7e]{1,64}$/;
+const MAX_TTL_MS = 120_000; // CE issues 60 s credentials; anything longer is not what the door expects
+const MAX_CLOCK_SKEW_MS = 5 * 60_000;
+// CE wants a UUID in door_id. A bleId that matches no door is sent as the nil UUID with context.door = null,
+// so CE answers DOOR_UNKNOWN (review of PR #61) instead of INVALID_REQUEST.
+export const UNKNOWN_DOOR_ID = "00000000-0000-0000-0000-000000000000";
+// Attempts when the policy changes between CE's decision and storing the issuance.
+const MAX_ATTEMPTS = 3;
 // A person opens a few doors a minute at most; this only stops a stuck or abusive client.
 export const REQUEST_LIMIT = { max: 20, windowMs: 60_000 };
 
@@ -116,20 +127,69 @@ export async function loadContext(db, userId, door) {
 
 const hexToUuid = (h) => `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 
-// A GRANTED reply must carry a well-formed credential for this user and door, or it is not used.
-function checkGranted(result, userId, doorId) {
-  const c = result.credential;
-  const i = result.issuance;
-  const ok =
-    c && i &&
-    typeof c.credential_id === "string" && CREDENTIAL_HEX.test(c.credential_id) &&
-    typeof c.blob === "string" && BLOB.test(c.blob) &&
-    c.door_id === doorId && i.door_id === doorId && i.user_id === userId &&
-    i.credential_id === hexToUuid(c.credential_id) &&
-    typeof i.challenge_digest === "string" && /^[0-9a-f]{64}$/.test(i.challenge_digest) &&
-    !Number.isNaN(Date.parse(i.issued_at)) && !Number.isNaN(Date.parse(i.expires_at)) &&
-    Date.parse(i.expires_at) > Date.parse(i.issued_at);
-  return Boolean(ok);
+// A GRANTED reply is used only if every field matches the request and the context CE was given (review of #61).
+// Returns null when it is fine, otherwise what is wrong (for the log; the app gets 503).
+export function grantedProblem(result, { userId, doorId, challenge, context, now = Date.now() }) {
+  const c = result?.credential;
+  const i = result?.issuance;
+  if (!c || typeof c !== "object" || !i || typeof i !== "object") return "credential or issuance missing";
+  if (typeof c.credential_id !== "string" || !CREDENTIAL_HEX.test(c.credential_id)) return "credential_id";
+  if (typeof c.blob !== "string" || !BLOB.test(c.blob)) return "blob format";
+  if (c.door_id !== doorId || i.door_id !== doorId) return "door";
+  if (i.user_id !== userId) return "user";
+  if (i.device_id !== context.door?.device_id) return "device";
+  if (i.policy_version !== context.door?.policy_version) return "policy_version";
+  if (i.credential_id !== hexToUuid(c.credential_id)) return "issuance.credential_id";
+  if (typeof i.key_id !== "string" || !KEY_ID.test(i.key_id)) return "key_id";
+  if (!context.grants.some((g) => g.grant_id === result.matched_grant_id)) return "matched_grant_id";
+  const challengeBytes = Buffer.from(challenge, "base64url");
+  if (i.challenge_digest !== createHash("sha256").update(challengeBytes).digest("hex")) return "challenge_digest";
+  // Times: RFC 3339 with offset, the same in both objects, a short lifetime, close to our clock.
+  for (const t of [c.issued_at, c.expires_at, i.issued_at, i.expires_at]) if (!isTimestamp(t)) return "timestamp format";
+  const issued = Date.parse(i.issued_at);
+  const expires = Date.parse(i.expires_at);
+  if (Date.parse(c.issued_at) !== issued || Date.parse(c.expires_at) !== expires) return "credential and issuance times differ";
+  if (!(expires > issued && expires - issued <= MAX_TTL_MS)) return "lifetime";
+  if (Math.abs(issued - now) > MAX_CLOCK_SKEW_MS) return "issued_at far from now";
+  // The 80-byte credential itself (contracts/credentials): what the door will check must be this request.
+  const raw = Buffer.from(c.blob, "base64url");
+  if (raw.length !== 80 || raw[0] !== 1 || raw[1] !== 0) return "blob version";
+  if (raw.readUInt32BE(2) !== context.user?.ble_id) return "blob user bleId";
+  if (raw.readUInt32BE(6) !== context.door?.ble_id) return "blob door bleId";
+  if (!raw.subarray(10, 26).equals(challengeBytes)) return "blob challenge";
+  if (raw.subarray(26, 42).toString("hex") !== c.credential_id) return "blob nonce";
+  if (Math.abs(raw.readUInt32BE(42) - Math.floor(issued / 1000)) > 1) return "blob issuedAt";
+  const ttl = raw.readUInt16BE(46);
+  if (ttl < 1 || ttl * 1000 > MAX_TTL_MS) return "blob ttl";
+  return null;
+}
+
+// Inside the issuance transaction: lock what an admin change would touch (same order as revoke, user deactivation
+// and door updates: user, grant, door, device) and check it is what CE decided on. If a revoke is running, this
+// waits for it and then sees the change; if it starts later, it waits for this issuance and its policy_version
+// bump puts the user on the door's next revocation list.
+async function policyUnchanged(client, { userId, doorId, context, matchedGrantId }) {
+  const user = await client.query("SELECT account_status FROM users WHERE user_id = $1 FOR SHARE", [userId]);
+  if (user.rows[0]?.account_status !== context.user.account_status) return false;
+  const sent = context.grants.find((g) => g.grant_id === matchedGrantId);
+  const grant = await client.query(
+    `SELECT grant_status, valid_from, valid_until, schedule_rule FROM access_grants
+     WHERE grant_id = $1 AND user_id = $2 AND door_id = $3 FOR SHARE`,
+    [matchedGrantId, userId, doorId],
+  );
+  const g = grant.rows[0];
+  if (!g || g.grant_status !== "active" || g.grant_status !== sent.grant_status || iso(g.valid_from) !== sent.valid_from ||
+      iso(g.valid_until) !== sent.valid_until || JSON.stringify(g.schedule_rule) !== JSON.stringify(sent.schedule_rule)) {
+    return false;
+  }
+  const door = await client.query("SELECT door_status FROM doors WHERE door_id = $1 FOR SHARE", [doorId]);
+  if (door.rows[0]?.door_status !== context.door.door_status) return false;
+  const device = await client.query(
+    "SELECT device_status, policy_version FROM door_devices WHERE device_id = $1 FOR SHARE",
+    [context.door.device_id],
+  );
+  const d = device.rows[0];
+  return d?.device_status === "active" && Number(d.policy_version) === context.door.policy_version;
 }
 
 const recordDecision = (db, { userId, doorId, decision, reasonCode, credentialId, evaluatedAt, rssi }) =>
@@ -144,80 +204,103 @@ export function createCredentialHandlers({ pool, ce, log = console }) {
     async request({ auth, body }) {
       const input = validateCredentialRequest(body);
       const userId = auth.user.id;
-      const { doorId, context } = await loadContext(pool, userId, input.door);
-
-      let result;
-      try {
-        result = await ce.checkAccess({
-          requestId: randomUUID(),
-          userId,
-          // An unknown door still goes to CE with door null, so CE gives DOOR_UNKNOWN like every other reason.
-          doorId: doorId ?? input.door.uuid ?? String(input.door.bleId),
-          deviceChallenge: input.challenge,
-          context,
-        });
-      } catch (error) {
-        log.error?.(`[access] checkAccess failed: ${error.message}`);
-        throw ceUnavailable();
-      }
-      const evaluatedAt = Number.isNaN(Date.parse(result?.evaluated_at)) ? new Date().toISOString() : result.evaluated_at;
-      const knownDoor = doorId ?? null;
-      const knownUser = context.user ? userId : null;
-
-      if (result?.decision === "GRANTED") {
-        if (!checkGranted(result, userId, doorId)) {
-          log.error?.("[access] CE answered GRANTED without a valid credential for this user and door");
+      for (let attempt = 1; ; attempt += 1) {
+        const outcome = await attemptOnce(input, userId);
+        if (outcome !== "policy-changed") return outcome;
+        if (attempt >= MAX_ATTEMPTS) {
+          log.error?.("[access] the policy kept changing while CE decided; giving up");
           throw ceUnavailable();
         }
-        const { credential: c, issuance: i } = result;
-        try {
-          await inTransaction(pool, async (client) => {
-            await client.query(
-              `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
-                 expires_at, credential_status, policy_version, key_id)
-               VALUES ($1, $2, $3, $4, decode($5, 'hex'), $6, $7, 'issued', $8, $9)`,
-              [i.credential_id, i.user_id, i.door_id, i.device_id, i.challenge_digest, i.issued_at, i.expires_at,
-                i.policy_version, i.key_id],
-            );
-            await recordDecision(client, {
-              userId, doorId, decision: "granted", reasonCode: "OK", credentialId: i.credential_id, evaluatedAt, rssi: input.rssi,
-            });
-          });
-        } catch (error) {
-          // Another request of this user was granted in between (one 'issued' row per user, migration 0010).
-          if (error.code !== "23505") throw error;
-          await recordDecision(pool, {
-            userId, doorId, decision: "denied", reasonCode: "OUTSTANDING_CREDENTIAL", credentialId: null, evaluatedAt, rssi: input.rssi,
-          });
-          return denied("OUTSTANDING_CREDENTIAL");
-        }
-        return {
-          status: 201,
-          body: {
-            decision: "GRANTED",
-            reasonCode: "OK",
-            credential: {
-              credentialId: c.credential_id,
-              doorId: c.door_id,
-              issuedAt: iso(c.issued_at),
-              expiresAt: iso(c.expires_at),
-              blob: c.blob,
-            },
-          },
-        };
       }
-
-      if (result?.decision === "DENIED" && typeof result.reason_code === "string" && result.reason_code && result.reason_code !== "OK") {
-        await recordDecision(pool, {
-          userId: knownUser, doorId: knownDoor, decision: "denied", reasonCode: result.reason_code.slice(0, 64),
-          credentialId: null, evaluatedAt, rssi: input.rssi,
-        });
-        return denied(result.reason_code);
-      }
-      log.error?.("[access] CE answered outside the contract");
-      throw ceUnavailable();
     },
   };
+
+  async function attemptOnce(input, userId) {
+    const { doorId, context } = await loadContext(pool, userId, input.door);
+
+    let result;
+    try {
+      result = await ce.checkAccess({
+        requestId: randomUUID(),
+        userId,
+        // An unknown door still goes to CE with door null, so CE gives DOOR_UNKNOWN like every other reason.
+        doorId: doorId ?? input.door.uuid ?? UNKNOWN_DOOR_ID,
+        deviceChallenge: input.challenge,
+        context,
+      });
+    } catch (error) {
+      log.error?.(`[access] checkAccess failed: ${error.message}`);
+      throw ceUnavailable();
+    }
+    const evaluatedAt = isTimestamp(result?.evaluated_at) ? result.evaluated_at : new Date().toISOString();
+    const knownDoor = doorId ?? null;
+    const knownUser = context.user ? userId : null;
+
+    if (result?.decision === "GRANTED") {
+      const problem = doorId && context.user
+        ? grantedProblem(result, { userId, doorId, challenge: input.challenge, context })
+        : "GRANTED without a known user and door";
+      if (problem) {
+        log.error?.(`[access] CE answered GRANTED with a credential that does not match the request: ${problem}`);
+        throw ceUnavailable();
+      }
+      const { credential: c, issuance: i } = result;
+      let stored;
+      try {
+        stored = await inTransaction(pool, async (client) => {
+          if (!(await policyUnchanged(client, { userId, doorId, context, matchedGrantId: result.matched_grant_id }))) {
+            return false;
+          }
+          await client.query(
+            `INSERT INTO credential_issuances (credential_id, user_id, door_id, device_id, challenge_digest, issued_at,
+               expires_at, credential_status, policy_version, key_id)
+             VALUES ($1, $2, $3, $4, decode($5, 'hex'), $6, $7, 'issued', $8, $9)`,
+            [i.credential_id, i.user_id, i.door_id, i.device_id, i.challenge_digest, i.issued_at, i.expires_at,
+              i.policy_version, i.key_id],
+          );
+          await recordDecision(client, {
+            userId, doorId, decision: "granted", reasonCode: "OK", credentialId: i.credential_id, evaluatedAt, rssi: input.rssi,
+          });
+          return true;
+        });
+      } catch (error) {
+        // Deadlock or serialization failure against an admin change: decide again with the new state.
+        if (error.code === "40P01" || error.code === "40001") return "policy-changed";
+        // Another request of this user was granted in between (one 'issued' row per user, migration 0010).
+        if (error.code !== "23505") throw error;
+        await recordDecision(pool, {
+          userId, doorId, decision: "denied", reasonCode: "OUTSTANDING_CREDENTIAL", credentialId: null, evaluatedAt, rssi: input.rssi,
+        });
+        return denied("OUTSTANDING_CREDENTIAL");
+      }
+      // The credential CE made is dropped (never stored or sent) and CE is asked again.
+      if (!stored) return "policy-changed";
+      return {
+        status: 201,
+        body: {
+          decision: "GRANTED",
+          reasonCode: "OK",
+          credential: {
+            credentialId: c.credential_id,
+            doorId: c.door_id,
+            issuedAt: iso(c.issued_at),
+            expiresAt: iso(c.expires_at),
+            blob: c.blob,
+          },
+        },
+      };
+    }
+
+    if (result?.decision === "DENIED" && typeof result.reason_code === "string" && result.reason_code && result.reason_code !== "OK") {
+      await recordDecision(pool, {
+        userId: knownUser, doorId: knownDoor, decision: "denied", reasonCode: result.reason_code.slice(0, 64),
+        credentialId: null, evaluatedAt, rssi: input.rssi,
+      });
+      return denied(result.reason_code);
+    }
+    log.error?.("[access] CE answered outside the contract");
+    throw ceUnavailable();
+  }
 }
 
 function denied(reasonCode) {

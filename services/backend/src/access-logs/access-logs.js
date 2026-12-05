@@ -4,7 +4,7 @@
 //   issuance: access_decisions, every POST /access/credentials decision (SW-T13), id `dec-<n>`.
 // event_id is CE's uuid5("<device_id>:<seq>"), unique even when a door's device is replaced and its sequence
 // starts again (review of PR #36); the door's own counter stays in `seq`.
-// riskScore is the latest score of a door event from risk_scores (SW-T33); issuance rows have none.
+// riskScore is the latest score of the row from risk_scores (SW-T33; decisions too, migration 0012).
 import { ApiError, notFound } from "../auth/errors.js";
 import { sendError, sendJson } from "../auth/http.js";
 import { requireAuth } from "../auth/middleware.js";
@@ -30,8 +30,11 @@ export const LOG_SELECT = `
     UNION ALL
     SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
            a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
-           a.client_rssi, false, NULL::timestamptz, NULL::uuid, NULL::numeric
+           a.client_rssi, false, NULL::timestamptz, NULL::uuid, ra.score
     FROM access_decisions a
+    LEFT JOIN LATERAL (
+      SELECT score FROM risk_scores rs WHERE rs.decision_id = a.decision_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
+    ) ra ON true
   ) l
   LEFT JOIN doors d ON d.door_id = l.door_id
   LEFT JOIN users u ON u.user_id = l.user_id`;
@@ -63,7 +66,7 @@ export function toApiLog(row) {
       reviewStatus: "not_required",
       reviewedBy: null,
       rssi: row.rssi_dbm ?? null,
-      riskScore: null,
+      riskScore: row.risk_score == null ? null : Number(row.risk_score),
     };
   }
   return {
