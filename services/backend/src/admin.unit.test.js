@@ -71,7 +71,7 @@ describe("permission input", () => {
       ["doorId", "schedule.days", "schedule.endTime", "schedule.startTime", "schedule.timezone", "userId", "validFrom"],
     );
     assert.deepEqual(
-      fields(() => validatePermissionCreate({ userId: USER, doorId: DOOR, schedule: { ...schedule, endTime: "07:00" } })),
+      fields(() => validatePermissionCreate({ userId: USER, doorId: DOOR, schedule: { ...schedule, endTime: "08:00" } })),
       ["schedule.endTime"],
     );
   });
@@ -86,16 +86,23 @@ describe("permission input", () => {
     const row = { grant_id: "g", user_id: USER, door_id: DOOR, schedule_rule: {}, valid_from: "2026-11-21T08:00:00Z",
       valid_until: null, created_at: "2026-11-21T08:00:00Z", granted_by_user_id: USER };
     assert.equal(toApiPermission(row).schedule, null);
-    assert.deepEqual(toApiPermission({ ...row, schedule_rule: { always: true } }).schedule, null);
   });
 
-  test("schedule is stored in the CE policy engine format and read back", () => {
-    const rule = toScheduleRule({ days: ["FRI", "MON"], startTime: "08:00", endTime: "18:00" });
-    assert.deepEqual(rule, { days: [1, 5], start: "08:00", end: "18:00", time_zone: "Europe/Istanbul" });
+  test("an overnight window (endTime before startTime) is valid, as in the CE policy engine", () => {
+    const night = { days: ["FRI"], startTime: "22:00", endTime: "06:00", timezone: "Europe/Istanbul" };
+    assert.deepEqual(validatePermissionCreate({ userId: USER, doorId: DOOR, schedule: night }).schedule, night);
+  });
+
+  test("schedule is stored exactly as the contract's Schedule (no conversion) and read back", () => {
+    const api = { days: ["FRI", "MON"], startTime: "08:00", endTime: "18:00" };
+    assert.deepEqual(toScheduleRule(api), api);
+    const withZone = { ...api, timezone: "UTC" };
+    assert.deepEqual(toScheduleRule(withZone), withZone);
     assert.deepEqual(toScheduleRule(null), {});
-    assert.deepEqual(fromScheduleRule(rule), { days: ["MON", "FRI"], startTime: "08:00", endTime: "18:00", timezone: "Europe/Istanbul" });
-    // rows written in the old API shape still read correctly
-    assert.deepEqual(fromScheduleRule(schedule), { ...schedule, timezone: "Europe/Istanbul" });
+    // The default time zone is shown in the API but never written to the database.
+    assert.deepEqual(fromScheduleRule(api), { ...api, timezone: "Europe/Istanbul" });
+    assert.deepEqual(fromScheduleRule(withZone), withZone);
+    assert.equal(fromScheduleRule({}), null);
   });
 });
 
@@ -122,19 +129,24 @@ describe("list queries", () => {
   });
 
   test("cursor round-trips", () => {
-    assert.deepEqual(decodeCursor(encodeCursor("2026-11-21T10:00:00Z", DOOR)), { time: "2026-11-21T10:00:00.000Z", id: DOOR });
+    // The time text from PostgreSQL is kept as it is, microseconds included.
+    assert.deepEqual(decodeCursor(encodeCursor("2026-11-21T10:00:00.123456Z", DOOR)), { time: "2026-11-21T10:00:00.123456Z", id: DOOR });
+    assert.throws(() => encodeCursor(new Date(), DOOR), TypeError);
     assert.equal(decodeCursor("not-base64-json"), null);
+    const forged = Buffer.from(JSON.stringify({ t: "yesterday", i: DOOR })).toString("base64url");
+    assert.equal(decodeCursor(forged), null);
   });
 });
 
 describe("access log mapping", () => {
+  const EVENT = "6f0f5c1e-2b7a-5c55-9a43-0c3e5d1b7a10";
   test("door event maps to the AccessLog schema", () => {
     const log = toApiLog({
-      door_ble_id: "12", device_sequence: "4", occurred_at_device: "2026-11-20T10:00:00Z",
+      event_id: EVENT, door_ble_id: "12", device_sequence: "4", occurred_at_device: "2026-11-20T10:00:00Z",
       received_at_server: "2026-11-20T10:05:00Z", user_id: USER, user_name: "Mel", door_id: DOOR, door_name: "Lab",
       credential_ref: "0d9e8f7a-6b5c-4d3e-2f1a-0b9c8d7e6f5a", decision: "denied", reason_code: "TOO_FAR",
     });
-    assert.equal(log.id, "door-12-4");
+    assert.equal(log.id, `evt-${EVENT}`);
     assert.equal(log.decision, "DENIED");
     assert.equal(log.credentialId, "0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a");
     assert.equal(log.seq, 4);
@@ -142,8 +154,10 @@ describe("access log mapping", () => {
   });
 
   test("log ids", () => {
-    assert.ok(isLogId("door-12-4"));
+    assert.ok(isLogId(`evt-${EVENT}`));
     assert.ok(isLogId("dec-9"));
+    assert.ok(!isLogId("door-12-4"), "door bleId + seq is not unique after a device replacement");
+    assert.ok(!isLogId("evt-not-a-uuid-------------------------"));
     assert.ok(!isLogId("door-x-1"));
     assert.ok(!isLogId("../etc"));
   });

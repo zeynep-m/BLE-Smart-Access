@@ -29,8 +29,8 @@ def main() -> None:
     lab = w.door(101)
     lab.sync(w.transport)
     show = lambda who, what: print(f"   {who:<9} {what}")  # noqa: E731
-    says = lambda r: (f"ALLOW, credential {r['credential_id'][:8]}…, 60 s" if r["decision"] == "ALLOW"  # noqa: E731
-                      else f"DENY ({r['reason']})")
+    says = lambda r: (f"GRANTED, credential {r['credential']['credentialId'][:8]}…, 60 s" if r["decision"] == "GRANTED"  # noqa: E731
+                      else f"DENIED ({r['reasonCode']})")
     door = lambda r: "OK: relay energised, door unlocked" if r.ok else f"refused ({r.reason.name})"  # noqa: E731
     step = lambda n, t: print(f"\n{n}. {t}")  # noqa: E731
 
@@ -41,8 +41,8 @@ def main() -> None:
     show("backend", says(r))
     show("door", door(d))
 
-    step(2, "Someone captured those 104 bytes over the air and replays them")
-    show("door", door(w.phone(2).present(lab, r["credential"], -50)))
+    step(2, "Someone captured those 80 bytes over the air and replays them")
+    show("door", door(w.phone(2).present(lab, r["credential"]["blob"], -50)))
 
     step(3, "Test User 002 asks for test-door-002 (no grant there)")
     show("backend", says(w.phone(2).request(w.door(102))))
@@ -50,7 +50,7 @@ def main() -> None:
     step(4, "Test User 001 (admin) has a credential but is still 8 m down the corridor")
     r = w.phone(1).request(lab)
     show("backend", says(r))
-    show("door", f"{door(w.phone(1).present(lab, r['credential'], -84))}   (the door measured -84 dBm itself)")
+    show("door", f"{door(w.phone(1).present(lab, r['credential']['blob'], -84))}   (the door measured -84 dBm itself)")
 
     step(5, "Test Staff 003 fetches a credential, then the admin disables the account")
     w.clock.advance(61_000)
@@ -61,7 +61,7 @@ def main() -> None:
     show("backend", f"new request: {says(w.phone(3).request(lab))}   (immediate)")
     s = lab.sync(w.transport)
     show("door", f"background sync: revocation list v{lab.revocation_version}, {s['uploaded']} log record(s) uploaded")
-    show("door", f"the old credential: {door(w.phone(3).present(lab, c['credential'], -50))}")
+    show("door", f"the old credential: {door(w.phone(3).present(lab, c['credential']['blob'], -50))}")
     print("             (had the door not synced yet, it would have opened: the documented bounded window)")
     lab.sync(w.transport)
 

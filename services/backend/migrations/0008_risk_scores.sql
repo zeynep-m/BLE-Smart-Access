@@ -6,7 +6,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS risk_scores (
     risk_score_id    UUID PRIMARY KEY,
     event_id         UUID NOT NULL REFERENCES access_events(event_id) ON DELETE CASCADE,
-    -- The API log id the CE service sent (door-<bleId>-<seq>), kept for tracing.
+    -- The API log id the CE service sent (evt-<event_id>), kept for tracing.
     log_id           TEXT NOT NULL,
     model_version    TEXT NOT NULL CHECK (length(model_version) BETWEEN 1 AND 100),
     -- Calibrated at training time, sent with up to three decimals (RiskScore.score).
