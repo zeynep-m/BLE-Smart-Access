@@ -607,12 +607,12 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     }
   });
 
-  // Fourth review of #52. A pool whose row lookups wait `delays[n]` ms for the n-th lookup of an access_events row.
+  // Fourth review of #52. A pool whose row lookups wait `delays[n]` ms for the n-th lookup of a log row.
   const slowLookups = (delays) => {
     let n = 0;
     return {
       query: async (sql, params) => {
-        if (sql.includes("WHERE e.event_id = $1")) {
+        if (/WHERE [el]\.event_id = \$1/.test(sql)) { // the row lookup in stream.js (alias l once #61 is in)
           const wait = delays[n++] ?? 0;
           if (wait) await new Promise((r) => setTimeout(r, wait));
         }
