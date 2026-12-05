@@ -12,8 +12,10 @@ import { inTransaction } from "../lib/db.js";
 import { isUuid } from "../lib/query.js";
 
 const MAX_BATCH_BYTES = 64 * 1024;
-const MAX_REVOKED_USERS = 256; // limit of the door's list (contracts/offline-sync)
-const REVOCATION_WINDOW = "24 hours"; // credentials live 60 s, doors count as offline after 10 min
+const MAX_REVOKED_USERS = 256; // limit of the door's list (contracts/offline-sync); more is a 503, never a cut
+// A credential works for at most 60 s (its challenge rotates out) and revoked users get no new ones, so the list
+// only has to cover the last minutes. 10 min = the door's max_sync_age (review of PR #38, CE: stiagan).
+const REVOCATION_WINDOW = "10 minutes";
 const TAG = /^[0-9a-f]{64}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const ROUTE = /^\/api\/v1\/doors\/([^/]+)\/(logs|revocations)\/?$/;
@@ -175,10 +177,12 @@ export function createDeviceHandlers({ pool, ce, limitRevocations = createDoorRa
       const device = await findActiveDevice(pool, doorRef);
       if (typeof requestTag !== "string" || !TAG.test(requestTag)) throw badRequestTag();
       limitRevocations(device.door_id);
-      // Users with a grant on this door who were disabled, or whose grant here was revoked, recently.
+      // Users with a grant on this door who were disabled, or whose grant here was revoked, in the window.
+      // A user who is active again with a grant that is valid now on this door is left out (re-grant): any
+      // credential issued before the revocation expired 60 s after its challenge, so it cannot come back.
       const { rows } = await pool.query(
         `SELECT ble_id FROM (
-           SELECT u.ble_id,
+           SELECT u.ble_id, u.user_id, u.account_status,
                   max(GREATEST(
                     CASE WHEN u.account_status <> 'active' THEN u.updated_at END,
                     CASE WHEN g.grant_status = 'revoked' THEN g.revoked_at END)) AS changed_at
@@ -186,10 +190,23 @@ export function createDeviceHandlers({ pool, ce, limitRevocations = createDoorRa
            WHERE g.door_id = $1
              AND ((u.account_status <> 'active' AND u.updated_at > now() - $2::interval)
                OR (g.grant_status = 'revoked' AND g.revoked_at > now() - $2::interval))
-           GROUP BY 1
-         ) recent WHERE ble_id IS NOT NULL ORDER BY changed_at DESC LIMIT ${MAX_REVOKED_USERS}`,
+           GROUP BY 1, 2, 3
+         ) recent
+         WHERE ble_id IS NOT NULL
+           AND NOT (account_status = 'active' AND EXISTS (
+             SELECT 1 FROM access_grants a
+             WHERE a.user_id = recent.user_id AND a.door_id = $1 AND a.grant_status = 'active'
+               AND a.valid_from <= now() AND (a.valid_until IS NULL OR a.valid_until > now())))
+         ORDER BY changed_at DESC LIMIT ${MAX_REVOKED_USERS + 1}`,
         [device.door_id, REVOCATION_WINDOW],
       );
+      // Fail closed on overflow: a cut list would silently un-block someone. The door keeps its old list and,
+      // after 10 min without an accepted one, counts as offline (CE ce_revlist_apply also rejects > 256).
+      if (rows.length > MAX_REVOKED_USERS) {
+        console.error(`revocation list for door ${device.ble_id} has more than ${MAX_REVOKED_USERS} users; not signed`);
+        throw new ApiError(503, "REVOCATION_LIST_TOO_LARGE",
+          `More than ${MAX_REVOKED_USERS} users were revoked on this door in the last ${REVOCATION_WINDOW}; retry later`);
+      }
       const userBleIds = rows.map((r) => Number(r.ble_id)).sort((a, b) => a - b);
       const signed = await ce
         .signRevocationList({
