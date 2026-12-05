@@ -179,6 +179,35 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     assert.deepEqual(rows.map((r) => [r.model_version, r.score]), [["iforest-3", "0.810"], ["iforest-4", "0.200"]]);
   });
 
+  test("a late retry of an older score never replaces a newer one (STALE_SCORE); the same scoredAt again is fine", async () => {
+    // logId(2) / iforest-3 is 0.81 scored at 11:00 (test above).
+    let res = await call("POST", "/api/v1/risk/scores", {
+      as: riskToken,
+      body: [
+        score(logId(2), { score: 0.1, label: "normal", scoredAt: "2026-11-26T10:30:00Z" }),
+        score(logId(1), { score: 0.0434, label: "normal", topFactors: [], scoredAt: "2026-11-26T10:00:00Z" }),
+      ],
+    });
+    assert.deepEqual(res.body, { stored: 1, rejected: [{ logId: logId(2), reason: "STALE_SCORE" }] });
+    res = await call("POST", "/api/v1/risk/scores", {
+      as: riskToken, body: [score(logId(2), { score: 0.81, label: "anomalous", scoredAt: "2026-11-26T11:00:00Z" })],
+    });
+    assert.deepEqual(res.body, { stored: 1, rejected: [] }, "a retry with the same scoredAt is idempotent");
+    // Two writers racing: the newer one wins whatever order they commit in.
+    await Promise.all([
+      call("POST", "/api/v1/risk/scores", { as: riskToken, body: [score(logId(3), { score: 0.5, scoredAt: "2026-11-26T09:00:00Z" })] }),
+      call("POST", "/api/v1/risk/scores", { as: riskToken, body: [score(logId(3), { score: 0.91, label: "anomalous", topFactors: ["unusual time of day", "offline grant"], scoredAt: "2026-11-26T10:00:00Z" })] }),
+    ]);
+    const { rows } = await pool.query(
+      "SELECT log_id, score::text, scored_at FROM risk_scores WHERE model_version = 'iforest-3' AND log_id = ANY($1) ORDER BY log_id",
+      [[logId(2), logId(3)]],
+    );
+    assert.deepEqual(Object.fromEntries(rows.map((r) => [r.log_id, [r.score, r.scored_at.toISOString()]])), {
+      [logId(2)]: ["0.810", "2026-11-26T11:00:00.000Z"],
+      [logId(3)]: ["0.910", "2026-11-26T10:00:00.000Z"],
+    });
+  });
+
   test("bad bodies: not an array, too large, invalid record (nothing stored)", async () => {
     assert.equal((await call("POST", "/api/v1/risk/scores", { as: riskToken, body: { scores: [] } })).status, 400);
     const big = `[${" ".repeat(300 * 1024)}]`;
@@ -206,6 +235,21 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     assert.deepEqual(res.body.data.map((s) => s.logId), [logId(2)]);
     assert.equal((await call("GET", `${base}&minScore=2`, { as: adminToken })).status, 400);
     assert.equal((await call("GET", `${base}&cursor=nope`, { as: adminToken })).status, 400);
+    // Cursors that look right but would fail in the database cast are 400, not 500.
+    const cursor = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    for (const bad of [{ s: "0.5", i: "-".repeat(36) }, { s: "0.5", i: "z".repeat(36) }, { s: "1.5", i: randomUUID() }, { s: 0.5, i: randomUUID() }]) {
+      const r = await call("GET", `${base}&cursor=${cursor(bad)}`, { as: adminToken });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.equal(r.body.error.details[0].field, "cursor");
+    }
+    for (const bad of [{ t: "2026-11-25T09:00:00.000000Z", i: "-".repeat(36) }, { t: "2026-02-30T00:00:00Z", i: randomUUID() }, { t: "2026-11-25T24:00:00Z", i: randomUUID() }]) {
+      const r = await call("GET", `/api/v1/access-logs?doorId=${doorId}&cursor=${cursor(bad)}`, { as: adminToken });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+    for (const bad of ["2026-02-30T00:00:00Z", "2026-04-31T00:00:00Z", "2026-11-25T24:00:00Z", "0000-01-01T00:00:00Z"]) {
+      assert.equal((await call("GET", `${base}&from=${bad}`, { as: adminToken })).status, 400, bad);
+      assert.equal((await call("GET", `/api/v1/access-logs?to=${bad}`, { as: adminToken })).status, 400, bad);
+    }
   });
 
   test("access logs show rssi, offline grant, review status and the latest risk score; CE can read them", async () => {
@@ -220,6 +264,31 @@ describe("risk scores (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not s
     assert.deepEqual(risky.body.data.map((l) => l.seq), [3]);
     const pending = await call("GET", `/api/v1/access-logs?doorId=${doorId}&reviewStatus=pending`, { as: adminToken });
     assert.deepEqual(pending.body.data.map((l) => l.seq), [3]);
+  });
+
+  test("device replacement: the same bleId and seq on the new device is a different log, scored on its own", async () => {
+    // Review of #36/#50: door-<bleId>-<seq> repeated after a device swap. Log ids are evt-<event_id> now.
+    const newDevice = randomUUID();
+    const newEvent = randomUUID();
+    await pool.query("UPDATE door_devices SET device_status = 'revoked' WHERE device_id = $1", [deviceId]);
+    await pool.query(
+      `INSERT INTO door_devices (device_id, door_id, device_ref, device_status, policy_version, key_id)
+       VALUES ($1, $2, $3, 'active', 1, 'ce-door-key/v2')`,
+      [newDevice, doorId, `RSK2-${tag}`],
+    );
+    await pool.query(
+      `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, decision, reason_code,
+         occurred_at_device, rssi_dbm, offline_review_required)
+       VALUES ($1, $2, $3, 1, $4, 'granted', 'OK', '2026-11-26T08:00:00Z', -61, false)`,
+      [newEvent, doorId, newDevice, memberId],
+    );
+    const res = await call("POST", "/api/v1/risk/scores", {
+      as: riskToken, body: [score(`evt-${newEvent}`, { score: 0.77, label: "anomalous", scoredAt: "2026-11-26T12:30:00Z" })],
+    });
+    assert.deepEqual(res.body, { stored: 1, rejected: [] });
+    const logs = await call("GET", `/api/v1/access-logs?doorId=${doorId}`, { as: adminToken });
+    const seq1 = logs.body.data.filter((l) => l.seq === 1).map((l) => [l.id, l.riskScore]);
+    assert.deepEqual(seq1.sort(), [[logId(1), 0.043], [`evt-${newEvent}`, 0.77]].sort(), "each seq-1 event keeps its own score");
   });
 
   test("more than the per-client limit in a minute gives 429", async () => {
