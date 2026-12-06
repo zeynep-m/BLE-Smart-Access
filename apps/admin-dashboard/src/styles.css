@@ -92,11 +92,12 @@ td .department { color: #9CA3AF; font-size: 12px; margin-top: 3px; }
 .permission-summary p { margin: 8px 0 0; line-height: 1.6; }
 .permission-error { display: block; margin-top: 12px; }
 .records-layout { max-width: 1180px; }
-.records-toolbar { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) auto auto; align-items: end; gap: 10px; margin-bottom: 12px; }
+.records-toolbar { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)) auto auto auto; align-items: end; gap: 10px; margin-bottom: 12px; }
 .records-toolbar label { display: grid; gap: 7px; color: #9CA3AF; font-size: 12px; }
 .records-toolbar select, .records-toolbar input { width: 100%; }
 .filter-apply { margin-bottom: 0; }
 .records-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; }
+.records-grid-full { grid-template-columns: minmax(0, 1fr); }
 .records-grid > .table-wrap { min-width: 0; }
 .selected-row { background: rgba(124,58,237,.09); }
 .detail-button { min-height: 40px; border: 1px solid #2A2438; border-radius: 9px; background: #181423; color: #A78BFA; padding: 0 10px; }
