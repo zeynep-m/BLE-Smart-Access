@@ -54,6 +54,17 @@ active dialog and restore it when the dialog closes.
 Door revocation sync is not yet integrated on `main`; disabling a user does not
 guarantee that an offline door immediately receives the change.
 
-Permissions, access records, role preview, and their actions remain demo data
-and are not connected to the backend. The preview selector is not an
-authorization control; the backend enforces administrator access.
+## Permission management
+
+The Access Permissions page lists non-revoked grants from `/api/v1/permissions`,
+with UUID filters and pagination. The API does not expose grant status or
+revoked history; validity dates and schedules are not proof that access will
+be granted. Administrators can create a 24/7-within-validity grant using active
+users and doors, or revoke a grant. Creation times use the browser's local time
+zone and the confirmation also shows UTC. The server may reject conflicts.
+Revocation invalidates outstanding credentials on the server; a door may not
+receive the change until it syncs. A failed or interrupted write may have
+succeeded: close the dialog and refresh before retrying.
+
+Access records and role preview remain demo data. The preview selector is not
+an authorization control; the backend enforces administrator access.
