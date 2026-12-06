@@ -17,6 +17,15 @@ export function isTimestamp(value) {
     second <= 59 && offHour <= 15 && offMinute <= 59;
 }
 
+// Credential decision log id `dec-<decision_seq>` -> the seq as text, or null. The seq is a PostgreSQL bigint,
+// so anything past 9223372036854775807 (or with leading zeros, which would alias another id) is not an id;
+// passing it to the query would fail with a database error (review of PR #50).
+const MAX_BIGINT = 9223372036854775807n;
+export function decisionSeqOf(logId) {
+  const m = typeof logId === "string" ? /^dec-([1-9][0-9]{0,18})$/.exec(logId) : null;
+  return m && BigInt(m[1]) <= MAX_BIGINT ? m[1] : null;
+}
+
 // Opaque keyset cursor: { t: sort timestamp, i: tie-breaker id }.
 // PostgreSQL keeps microseconds but a JavaScript Date only milliseconds, so the cursor carries the sort time as
 // text made by PostgreSQL itself (select cursorTime(column) AS cursor_time and pass row.cursor_time). Rounding

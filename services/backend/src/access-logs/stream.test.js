@@ -1,4 +1,4 @@
-// SW-T32 live log stream against PostgreSQL (migrations up to 0009):
+// SW-T32 live log stream against PostgreSQL (migrations up to 0011):
 //   $env:TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/ble_access"; npm test
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -193,6 +193,13 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     return { response, controller };
   };
   const withToken = (extra = "") => `?access_token=${adminToken}${extra}`;
+  // Streams of earlier tests count toward maxPerUser (3): close them before a test that opens new ones.
+  const closeAll = async () => {
+    opened.splice(0).forEach((c) => c.abort());
+    for (const deadline = Date.now() + 2000; stream.clients.size > 0 && Date.now() < deadline;) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
   const insertEvent = (doorId, deviceId, seq, extra = {}) =>
     pool.query(
       `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, user_id, decision, reason_code,
@@ -291,6 +298,7 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     if (!pool) return;
     opened.forEach((c) => c.abort());
     await stream?.stop();
+    await pool.query("DELETE FROM access_decisions WHERE user_id = ANY($1)", [[adminId, memberId]]);
     await idleStream?.stop();
     await flakyStream?.stop();
     await pool.query("DELETE FROM access_events WHERE door_id = ANY($1)", [[doorA, doorB]]);
@@ -348,7 +356,31 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
     assert.equal(onlyB.events.filter((e) => e.event && e.event !== "ready").length, 0, "door A events and its risk update were filtered out");
   });
 
+  test("a door credential decision is pushed as access-log with source issuance (migration 0011)", async () => {
+    const onlyB = reader((await open(withToken(`&doorId=${doorB}`))).response);
+    await onlyB.next((e) => e.comments.includes("connected"));
+    const { rows } = await pool.query(
+      `INSERT INTO access_decisions (decision_id, user_id, door_id, decision, reason_code, evaluated_at, client_rssi)
+       VALUES (gen_random_uuid(), $1, $2, 'denied', 'OUTSIDE_SCHEDULE', now(), -64) RETURNING decision_seq`,
+      [memberId, doorB],
+    );
+    const event = await onlyB.next((e) => e.event === "access-log");
+    assert.equal(event.data.id, `dec-${rows[0].decision_seq}`);
+    assert.deepEqual([event.data.source, event.data.decision, event.data.reasonCode, event.data.rssi, event.data.userName],
+      ["issuance", "DENIED", "OUTSIDE_SCHEDULE", -64, "Live Member"]);
+    // Decisions are in the change log too, so a reconnect with ?since= replays them (second review of #52).
+    assert.match(event.id, /^[1-9][0-9]*$/);
+    const before = String(BigInt(event.id) - 1n);
+    const { rows: [prior] } = await pool.query("SELECT 1 FROM live_log_changes WHERE change_id = $1", [before]);
+    if (prior) {
+      await closeAll(); // at most 3 streams per admin
+      const replayed = reader((await open(withToken(`&doorId=${doorB}&since=${before}`))).response);
+      assert.equal((await replayed.next((e) => e.event === "access-log" && e.data.id === event.data.id)).id, event.id);
+    }
+  });
+
   test("the stream ends when the access token expires, with session-ended TOKEN_EXPIRED", async () => {
+    await closeAll();
     clockOffset = 15 * 60 * 1000; // the token is already past exp for the stream's clock
     try {
       const events = reader((await open(withToken())).response);
@@ -362,6 +394,7 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
   });
 
   test("an admin who is demoted or disabled stops receiving logs at once (review of #52)", async () => {
+    await closeAll();
     // Filtered to this door: other test files write door events into the same database in parallel.
     const busy = reader((await open(withToken(`&doorId=${doorA}`))).response);
     const idle = reader((await open(withToken(`&doorId=${doorA}&idle=1`))).response);
@@ -395,6 +428,7 @@ describe("live log stream (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is n
   });
 
   test("the real LISTEN connection dropping: resync, then streams work again after it reconnects", async () => {
+    await closeAll();
     const events = reader((await open(withToken())).response);
     await events.next((e) => e.event === "ready");
     await pool.query(
