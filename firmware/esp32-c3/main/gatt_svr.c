@@ -1,8 +1,9 @@
 /*
  * Door access GATT service, BLE contract SW-T5 (contracts/ble/ble-contract.md).
- * EEE firmware (EEE-T2, EEE-T9): request/response, status and challenge
- * characteristics; credentials are verified with CE's ce_verify and a valid one
- * pulses the lock relay. Credentials and challenges are never logged.
+ * EEE firmware (EEE-T2, EEE-T7, EEE-T9, EEE-T10): request/response, status and challenge
+ * characteristics; requests are validated against the contract (unlock_req.c), credentials
+ * are verified with CE's ce_verify, every decision is logged to flash before the answer,
+ * and a valid one pulses the lock relay. Credentials and challenges are never logged.
  * Based on the ESP-IDF NimBLE bleprph example (Apache License 2.0).
  */
 #include <inttypes.h>
@@ -22,6 +23,8 @@
 #include "ce_verify.h"
 #include "relay.h"
 #include "access_log.h"
+#include "unlock_req.h"
+#include "sdkconfig.h"
 
 static const char *TAG = "DOOR_GATT";
 
@@ -38,7 +41,11 @@ static uint16_t s_req_handle, s_resp_handle, s_status_handle, s_challenge_handle
 /* Door policy until the signed revocation list (Wi-Fi sync) delivers config. */
 #define CHALLENGE_PERIOD_US (20LL * 1000 * 1000)
 #define RSSI_THRESHOLD_DBM  (-100)               /* permissive until EEE calibrates (OQ-9) */
-#define OFFLINE_DENY        0                    /* offline mode enabled: allow, flag for review */
+#if CONFIG_DOOR_DEV_ALLOW_UNSYNCED
+#define OFFLINE_DENY        0   /* TEST ONLY: unlock before any revocation sync, flagged offline */
+#else
+#define OFFLINE_DENY        1   /* fail closed: no unlock until a signed revocation list is synced */
+#endif
 #define MAX_SYNC_AGE_MS     (10u * 60u * 1000u)
 #define UNLOCK_PULSE_MS     3000                 /* short pulse: the solenoid is not continuous duty */
 
@@ -89,87 +96,27 @@ b64url_encode(const uint8_t *in, size_t len, char *out)
     return o;
 }
 
-static int
-b64url_val(char c)
-{
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '-') return 62;
-    if (c == '_') return 63;
-    return -1;
-}
+/* ---------- request_id reuse (contract: reused request IDs -> replayed_request) ---------- */
 
-/* Strict decode: rejects padding, other alphabets and non-zero trailing bits. */
-static int
-b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t out_max)
-{
-    uint32_t acc = 0;
-    int bits = 0;
-    size_t o = 0;
+#define REQ_ID_CACHE 32 /* recent ids since boot; the challenge ring makes older credentials stale */
+static uint8_t s_req_ids[REQ_ID_CACHE][16];
+static uint8_t s_req_ids_count, s_req_ids_next;
 
-    if (in_len % 4 == 1) {
-        return -1;
-    }
-    for (size_t i = 0; i < in_len; i++) {
-        int v = b64url_val(in[i]);
-        if (v < 0) {
-            return -1;
-        }
-        acc = (acc << 6) | (uint32_t)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (o >= out_max) {
-                return -1;
-            }
-            out[o++] = (uint8_t)(acc >> bits);
-            acc &= (1u << bits) - 1;
+/* True if this id was already used; otherwise remembers it. BLE host task only. */
+static bool
+request_id_reused(const uint8_t rid[16])
+{
+    for (int i = 0; i < s_req_ids_count; i++) {
+        if (memcmp(s_req_ids[i], rid, 16) == 0) {
+            return true;
         }
     }
-    if (bits > 0 && acc != 0) {
-        return -1;
+    memcpy(s_req_ids[s_req_ids_next], rid, 16);
+    s_req_ids_next = (s_req_ids_next + 1) % REQ_ID_CACHE;
+    if (s_req_ids_count < REQ_ID_CACHE) {
+        s_req_ids_count++;
     }
-    return (int)o;
-}
-
-/* ---------- request parsing (compact JSON, as the contract requires) ---------- */
-
-/* Copy the string value of "key":"..." into out. Returns its length or -1. */
-static int
-json_str_field(const char *json, const char *key, char *out, size_t out_max)
-{
-    char pat[32];
-    const char *p, *e;
-
-    snprintf(pat, sizeof pat, "\"%s\":\"", key);
-    p = strstr(json, pat);
-    if (p == NULL) {
-        return -1;
-    }
-    p += strlen(pat);
-    e = strchr(p, '"');
-    if (e == NULL || (size_t)(e - p) >= out_max) {
-        return -1;
-    }
-    memcpy(out, p, e - p);
-    out[e - p] = '\0';
-    return (int)(e - p);
-}
-
-static int
-request_id_ok(const char *id)
-{
-    if (strlen(id) != 36) {
-        return 0;
-    }
-    for (const char *c = id; *c; c++) {
-        if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f') ||
-              (*c >= 'A' && *c <= 'F') || *c == '-')) {
-            return 0;
-        }
-    }
-    return 1;
+    return false;
 }
 
 /* CE door reason -> BLE result/reason (BLE contract, "Response field constraints"). */
@@ -212,20 +159,27 @@ send_result(uint16_t conn_handle, const char *request_id, const char *result, co
 
 #define REQ_MAX_LEN 512 /* largest ATT attribute value */
 static char s_req[REQ_MAX_LEN + 1];
+static unlock_req_t s_ureq;
+
+/* Log a rejection that happened before ce_verify ran, then answer. */
+static void
+reject_early(uint16_t conn_handle, const char *request_id, ce_reason_t r, int8_t rssi, bool rssi_ok,
+             const char *result, const char *reason)
+{
+    if (access_log_append(r, NULL, rssi, rssi_ok) != ESP_OK) {
+        ESP_LOGW(TAG, "access log write failed (request already rejected)");
+    }
+    send_result(conn_handle, request_id, result, reason);
+}
 
 static int
 handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
 {
     uint16_t len = OS_MBUF_PKTLEN(om), copied = 0;
-    char request_id[40] = "";
-    char cred_b64[160];
-    uint8_t cred[CE_CRED_LEN + 4];
     const char *result, *reason;
     ce_ids_t ids = {0};
     ce_reason_t r;
     int8_t rssi = 0;
-    int cred_len;
-    bool rssi_ok = true;
 
     ESP_LOGI(TAG, "unlock_request received: %u bytes", (unsigned)len); /* length only */
     if (len == 0 || len > REQ_MAX_LEN) {
@@ -236,59 +190,57 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
     }
     s_req[copied] = '\0';
 
-    if (json_str_field(s_req, "request_id", request_id, sizeof request_id) < 0 ||
-        !request_id_ok(request_id)) {
-        request_id[0] = '\0';
+    /* Full validation against the BLE contract (malformed JSON, version, type, ids,
+     * credential encoding, request/credential door mismatch -> invalid_payload). */
+    if (unlock_req_parse(s_req, copied, &s_ureq) != 0) {
+        reject_early(conn_handle, s_ureq.request_id, CE_BAD_FORMAT, 0, false, "error", "invalid_payload");
+        goto done;
     }
     if (!door_cfg()->provisioned) {
-        send_result(conn_handle, request_id, "error", "internal_error");
+        send_result(conn_handle, s_ureq.request_id, "error", "internal_error");
         goto done;
     }
-    if (request_id[0] == '\0' || strstr(s_req, "\"version\":1") == NULL ||
-        strstr(s_req, "\"type\":\"unlock_request\"") == NULL ||
-        json_str_field(s_req, "credential", cred_b64, sizeof cred_b64) < 0) {
-        if (access_log_append(CE_BAD_FORMAT, NULL, 0, false) != ESP_OK) {
-            ESP_LOGW(TAG, "access log write failed (request already rejected)");
-        }
-        send_result(conn_handle, request_id, "error", "invalid_payload");
+    if (request_id_reused(s_ureq.rid)) {
+        reject_early(conn_handle, s_ureq.request_id, CE_REPLAYED, 0, false, "denied", "replayed_request");
         goto done;
     }
-    cred_len = b64url_decode(cred_b64, strlen(cred_b64), cred, sizeof cred);
-    if (cred_len < 0) {
-        if (access_log_append(CE_BAD_FORMAT, NULL, 0, false) != ESP_OK) {
-            ESP_LOGW(TAG, "access log write failed (request already rejected)");
-        }
-        send_result(conn_handle, request_id, "error", "invalid_payload");
+    if (s_ureq.door_ble_id != door_cfg()->door_ble_id || s_ureq.device_ref != door_cfg()->device_ref) {
+        reject_early(conn_handle, s_ureq.request_id, CE_WRONG_DOOR, 0, false, "denied", "not_authorized");
         goto done;
     }
+    /* Proximity must be measured: an unknown RSSI never passes the threshold. */
     if (ble_gap_conn_rssi(conn_handle, &rssi) != 0) {
-        rssi_ok = false;
-        rssi = 0; /* unknown: the threshold is permissive until calibration */
+        ESP_LOGW(TAG, "RSSI unavailable: request refused");
+        reject_early(conn_handle, s_ureq.request_id, CE_TOO_FAR, 0, false, "denied", "not_authorized");
+        goto done;
     }
 
     xSemaphoreTake(s_door_lock, portMAX_DELAY);
-    r = ce_verify(&s_door, cred, (size_t)cred_len, rssi, CE_SYNC_NEVER, &ids);
+    r = ce_verify(&s_door, s_ureq.cred, sizeof s_ureq.cred, rssi, CE_SYNC_NEVER, &ids);
     xSemaphoreGive(s_door_lock);
 
     ESP_LOGI(TAG, "ce_verify reason=%d rssi=%d dBm user=%" PRIu32 " offline=%d",
              (int)r, rssi, ids.authentic ? ids.user_ble_id : 0, ids.offline);
     /* The record is in flash before the door answers (offline-sync contract). A grant
      * that cannot be logged is refused: no unlock without an audit record. */
-    if (access_log_append(r, &ids, rssi, rssi_ok) != ESP_OK && r == CE_OK) {
+    if (access_log_append(r, &ids, rssi, true) != ESP_OK && r == CE_OK) {
         ESP_LOGE(TAG, "access log write failed: unlock refused");
-        send_result(conn_handle, request_id, "error", "internal_error");
+        send_result(conn_handle, s_ureq.request_id, "error", "internal_error");
+        goto done;
+    }
+    /* Drive the lock before answering, so the answer reports what actually happened:
+     * the relay is switched on only if its off timer is running. */
+    if (r == CE_OK && relay_unlock_async(UNLOCK_PULSE_MS) != ESP_OK) {
+        ESP_LOGE(TAG, "relay could not be pulsed safely: reporting error");
+        send_result(conn_handle, s_ureq.request_id, "error", "internal_error");
         goto done;
     }
     map_reason(r, &result, &reason);
-    send_result(conn_handle, request_id, result, reason);
-    if (r == CE_OK) {
-        relay_unlock_async(UNLOCK_PULSE_MS); /* answer first, then drive the lock */
-    }
+    send_result(conn_handle, s_ureq.request_id, result, reason);
 
 done:
     memset(s_req, 0, sizeof s_req);
-    memset(cred_b64, 0, sizeof cred_b64);
-    memset(cred, 0, sizeof cred);
+    memset(&s_ureq, 0, sizeof s_ureq);
     memset(&ids, 0, sizeof ids);
     return 0;
 }
@@ -391,6 +343,11 @@ gatt_svr_init(void)
     ce_door_init(&s_door, door_cfg()->door_ble_id, door_cfg()->door_key,
                  RSSI_THRESHOLD_DBM, OFFLINE_DENY, MAX_SYNC_AGE_MS);
     ce_set_revoked(&s_door, 0, NULL, 0);
+#if CONFIG_DOOR_DEV_ALLOW_UNSYNCED
+    ESP_LOGW(TAG, "TEST BUILD: unlocks allowed without a revocation sync (DOOR_DEV_ALLOW_UNSYNCED)");
+#else
+    ESP_LOGI(TAG, "no revocation sync yet: unlocks refused until a signed list is applied");
+#endif
 
     rotate_challenge(NULL); /* first challenge now, then every 20 s (ring of 3) */
     rc = esp_timer_create(&timer_args, &s_challenge_timer);

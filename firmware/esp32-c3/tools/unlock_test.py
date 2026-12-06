@@ -7,6 +7,8 @@ Usage (from firmware/esp32-c3, with bleak installed):
     python tools/unlock_test.py            one unlock
     python tools/unlock_test.py --replay   unlock, then the same request again
     python tools/unlock_test.py --stale    read a challenge, wait 65 s, then unlock
+    python tools/unlock_test.py --pretty   same request with spaces/newlines (valid JSON)
+    python tools/unlock_test.py --bad-version   "version": 10 (must be invalid_payload)
 """
 import asyncio, json, os, sys
 
@@ -37,6 +39,10 @@ async def main():
             print("Waiting 65 s so the challenge leaves the door's 60 s window ...")
             await asyncio.sleep(65)
         request = build_request(challenge)
+        if "--pretty" in sys.argv:
+            request = json.dumps(json.loads(request), indent=2)
+        if "--bad-version" in sys.argv:
+            request = json.dumps(dict(json.loads(request), version=10), separators=(",", ":"))
 
         async def send(label):
             await client.write_gatt_char(REQ, request.encode(), response=True)

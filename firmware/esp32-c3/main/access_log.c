@@ -12,6 +12,10 @@
  *    discards a torn entry at boot (CRC).
  *  - Order of writes: next seq is committed before the record that uses it.
  *  - Queue full: the oldest record is overwritten and counted in "drop".
+ *  - A counter that cannot be read (any NVS error other than "not found") stops the log:
+ *    init fails and every unlock is refused, so a read error can never restart seq at 1.
+ *    The same happens if the seq counter is missing while the log partition still holds
+ *    records (the counter was lost, not fresh).
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -42,11 +46,21 @@ slot_key(uint32_t seq, char key[12])
     snprintf(key, 12, "r%" PRIu32, seq % ACCESS_LOG_CAPACITY);
 }
 
-static uint32_t
-get_u32(nvs_handle_t h, const char *k, uint32_t dflt)
+/* ESP_OK with the value, or dflt if the key does not exist yet (fresh store).
+ * Any other NVS error is returned: the caller must not treat it as "missing". */
+static esp_err_t
+read_u32(nvs_handle_t h, const char *k, uint32_t dflt, uint32_t *out, bool *found)
 {
-    uint32_t v;
-    return nvs_get_u32(h, k, &v) == ESP_OK ? v : dflt;
+    esp_err_t err = nvs_get_u32(h, k, out);
+
+    if (found != NULL) {
+        *found = (err == ESP_OK);
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        *out = dflt;
+        return ESP_OK;
+    }
+    return err;
 }
 
 static esp_err_t
@@ -87,8 +101,31 @@ access_log_init(void)
         return err;
     }
 
-    s_boot_id = get_u32(s_meta, "boot", 0) + 1;
-    s_next = get_u32(s_meta, "next", 1);
+    uint32_t boot = 0;
+    bool next_found = false, first_found = false;
+
+    err = read_u32(s_meta, "boot", 0, &boot, NULL);
+    if (err == ESP_OK) {
+        err = read_u32(s_meta, "next", 1, &s_next, &next_found);
+    }
+    if (err == ESP_OK) {
+        err = read_u32(s_rec, "first", 0, &s_first, &first_found);
+    }
+    if (err == ESP_OK) {
+        err = read_u32(s_rec, "drop", 0, &s_dropped, NULL);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "counter read failed (%s): unlocks will be refused", esp_err_to_name(err));
+        return err;
+    }
+    if (!next_found && first_found) {
+        ESP_LOGE(TAG, "seq counter missing but records exist: unlocks will be refused");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!first_found) {
+        s_first = s_next; /* fresh or erased log partition: empty queue, seq continues */
+    }
+    s_boot_id = boot + 1;
     err = nvs_set_u32(s_meta, "boot", s_boot_id);
     if (err == ESP_OK) {
         err = nvs_commit(s_meta);
@@ -98,8 +135,6 @@ access_log_init(void)
         return err;
     }
 
-    s_first = get_u32(s_rec, "first", s_next); /* missing (fresh or erased partition) = empty */
-    s_dropped = get_u32(s_rec, "drop", 0);
     if (s_first > s_next) {
         s_first = s_next;
     }
