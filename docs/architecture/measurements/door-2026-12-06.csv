@@ -19,36 +19,36 @@ ce_verify_time,0.3 m,17,322,us,88
 ce_verify_time,0.3 m,18,322,us,89
 ce_verify_time,0.3 m,19,323,us,90
 ce_verify_time,0.3 m,20,322,us,91
-rssi,0.3 m (timing run, seq 72-91),1,-47,dBm,72
-rssi,0.3 m (timing run, seq 72-91),2,-46,dBm,73
-rssi,0.3 m (timing run, seq 72-91),3,-44,dBm,74
-rssi,0.3 m (timing run, seq 72-91),4,-43,dBm,75
-rssi,0.3 m (timing run, seq 72-91),5,-45,dBm,76
-rssi,0.3 m (timing run, seq 72-91),6,-47,dBm,77
-rssi,0.3 m (timing run, seq 72-91),7,-43,dBm,78
-rssi,0.3 m (timing run, seq 72-91),8,-43,dBm,79
-rssi,0.3 m (timing run, seq 72-91),9,-44,dBm,80
-rssi,0.3 m (timing run, seq 72-91),10,-49,dBm,81
-rssi,0.3 m (timing run, seq 72-91),11,-43,dBm,82
-rssi,0.3 m (timing run, seq 72-91),12,-45,dBm,83
-rssi,0.3 m (timing run, seq 72-91),13,-49,dBm,84
-rssi,0.3 m (timing run, seq 72-91),14,-43,dBm,85
-rssi,0.3 m (timing run, seq 72-91),15,-44,dBm,86
-rssi,0.3 m (timing run, seq 72-91),16,-45,dBm,87
-rssi,0.3 m (timing run, seq 72-91),17,-45,dBm,88
-rssi,0.3 m (timing run, seq 72-91),18,-43,dBm,89
-rssi,0.3 m (timing run, seq 72-91),19,-43,dBm,90
-rssi,0.3 m (timing run, seq 72-91),20,-46,dBm,91
-rssi,~0.5 cm (accidental, excluded),1,-24,dBm,92
-rssi,~0.5 cm (accidental, excluded),2,-24,dBm,93
-rssi,~0.5 cm (accidental, excluded),3,-25,dBm,94
-rssi,~0.5 cm (accidental, excluded),4,-23,dBm,95
-rssi,~0.5 cm (accidental, excluded),5,-23,dBm,96
-rssi,~0.5 cm (accidental, excluded),6,-23,dBm,97
-rssi,~0.5 cm (accidental, excluded),7,-25,dBm,98
-rssi,~0.5 cm (accidental, excluded),8,-23,dBm,99
-rssi,~0.5 cm (accidental, excluded),9,-25,dBm,100
-rssi,~0.5 cm (accidental, excluded),10,-23,dBm,101
+rssi,"0.3 m (timing run, seq 72-91)",1,-47,dBm,72
+rssi,"0.3 m (timing run, seq 72-91)",2,-46,dBm,73
+rssi,"0.3 m (timing run, seq 72-91)",3,-44,dBm,74
+rssi,"0.3 m (timing run, seq 72-91)",4,-43,dBm,75
+rssi,"0.3 m (timing run, seq 72-91)",5,-45,dBm,76
+rssi,"0.3 m (timing run, seq 72-91)",6,-47,dBm,77
+rssi,"0.3 m (timing run, seq 72-91)",7,-43,dBm,78
+rssi,"0.3 m (timing run, seq 72-91)",8,-43,dBm,79
+rssi,"0.3 m (timing run, seq 72-91)",9,-44,dBm,80
+rssi,"0.3 m (timing run, seq 72-91)",10,-49,dBm,81
+rssi,"0.3 m (timing run, seq 72-91)",11,-43,dBm,82
+rssi,"0.3 m (timing run, seq 72-91)",12,-45,dBm,83
+rssi,"0.3 m (timing run, seq 72-91)",13,-49,dBm,84
+rssi,"0.3 m (timing run, seq 72-91)",14,-43,dBm,85
+rssi,"0.3 m (timing run, seq 72-91)",15,-44,dBm,86
+rssi,"0.3 m (timing run, seq 72-91)",16,-45,dBm,87
+rssi,"0.3 m (timing run, seq 72-91)",17,-45,dBm,88
+rssi,"0.3 m (timing run, seq 72-91)",18,-43,dBm,89
+rssi,"0.3 m (timing run, seq 72-91)",19,-43,dBm,90
+rssi,"0.3 m (timing run, seq 72-91)",20,-46,dBm,91
+rssi,"~0.5 cm (accidental, excluded)",1,-24,dBm,92
+rssi,"~0.5 cm (accidental, excluded)",2,-24,dBm,93
+rssi,"~0.5 cm (accidental, excluded)",3,-25,dBm,94
+rssi,"~0.5 cm (accidental, excluded)",4,-23,dBm,95
+rssi,"~0.5 cm (accidental, excluded)",5,-23,dBm,96
+rssi,"~0.5 cm (accidental, excluded)",6,-23,dBm,97
+rssi,"~0.5 cm (accidental, excluded)",7,-25,dBm,98
+rssi,"~0.5 cm (accidental, excluded)",8,-23,dBm,99
+rssi,"~0.5 cm (accidental, excluded)",9,-25,dBm,100
+rssi,"~0.5 cm (accidental, excluded)",10,-23,dBm,101
 rssi,0.5 m,1,-42,dBm,102
 rssi,0.5 m,2,-42,dBm,103
 rssi,0.5 m,3,-43,dBm,104
