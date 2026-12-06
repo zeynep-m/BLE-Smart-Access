@@ -72,10 +72,13 @@ reset. Records created by older firmware do not contain actuation outcome flags
 and cannot be retroactively classified reliably. The outcome mapping needs
 agreement before log upload is implemented.
 
-The relay timer and GPIO transitions are synchronized, and a GPIO error disables
-further relay requests until restart. This is not a hardware safety cutoff:
-the timer task or GPIO can still fail, so independent hardware protection and
-bench validation are required.
+The relay timer and GPIO transitions are synchronized without waiting on a
+mutex inside the timer callback. A stale callback is ignored only while a
+replacement timer is armed; an unexpected early callback without an armed
+timer switches the relay off and disables further requests until restart.
+A GPIO error also disables further requests. This is not a hardware safety
+cutoff: the timer task or GPIO can still fail, so independent hardware
+protection and bench validation are required.
 
 ## Lock driver (hardware)
 

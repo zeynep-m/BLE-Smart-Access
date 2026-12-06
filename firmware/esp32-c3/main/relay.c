@@ -13,8 +13,12 @@ static const char *TAG = "RELAY";
 
 static esp_timer_handle_t s_relay_off_timer;
 static SemaphoreHandle_t s_relay_lock;
+/* Keep this critical section short; timer APIs and logging stay outside it. */
+static portMUX_TYPE s_relay_guard = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_relay_deadline;
 static bool s_ready;
+static bool s_arming;
+static bool s_arming_interrupted;
 
 void
 relay_init(void)
@@ -40,17 +44,33 @@ relay_init(void)
 static void
 relay_off_cb(void *arg)
 {
-    xSemaphoreTake(s_relay_lock, portMAX_DELAY);
-    if (esp_timer_get_time() >= s_relay_deadline) {
-        esp_err_t err = gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL);
-        if (err != ESP_OK) {
-            s_ready = false;
-            ESP_LOGE(TAG, "relay OFF failed (%s)", esp_err_to_name(err));
-        } else {
-            ESP_LOGI(TAG, "relay OFF");
-        }
+    uint64_t expiry = 0;
+    esp_err_t timer_err = esp_timer_get_expiry_time(s_relay_off_timer, &expiry);
+    esp_err_t gpio_err = ESP_OK;
+    bool switched_off = false;
+    bool unexpected = false;
+
+    portENTER_CRITICAL(&s_relay_guard);
+    if (s_arming) {
+        /* Any callback during setup makes that attempt fail closed. */
+        s_arming_interrupted = true;
+        switched_off = true;
+    } else if (esp_timer_get_time() >= s_relay_deadline) {
+        switched_off = true;
+    } else if (timer_err != ESP_OK || expiry == 0) {
+        s_ready = false;
+        unexpected = true;
+        switched_off = true;
     }
-    xSemaphoreGive(s_relay_lock);
+    if (switched_off) {
+        gpio_err = gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL);
+        if (gpio_err != ESP_OK) s_ready = false;
+    }
+    portEXIT_CRITICAL(&s_relay_guard);
+
+    if (unexpected) ESP_LOGE(TAG, "early timer callback without an armed timer");
+    if (gpio_err != ESP_OK) ESP_LOGE(TAG, "relay OFF failed (%s)", esp_err_to_name(gpio_err));
+    else if (switched_off) ESP_LOGI(TAG, "relay OFF");
 }
 
 esp_err_t
@@ -62,7 +82,10 @@ relay_unlock_async(uint32_t ms)
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(s_relay_lock, portMAX_DELAY);
-    if (!s_ready) {
+    portENTER_CRITICAL(&s_relay_guard);
+    bool ready = s_ready;
+    portEXIT_CRITICAL(&s_relay_guard);
+    if (!ready) {
         err = ESP_ERR_INVALID_STATE;
         goto out;
     }
@@ -77,32 +100,56 @@ relay_unlock_async(uint32_t ms)
     }
     err = esp_timer_stop(s_relay_off_timer);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        portENTER_CRITICAL(&s_relay_guard);
         s_ready = false;
-        if (gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL) != ESP_OK) {
+        esp_err_t off_err = gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL);
+        portEXIT_CRITICAL(&s_relay_guard);
+        if (off_err != ESP_OK) {
             ESP_LOGE(TAG, "relay OFF failed after timer stop failure");
         }
         ESP_LOGE(TAG, "off timer stop failed (%s)", esp_err_to_name(err));
         goto out;
     }
 
-    /* 1. Arm the off timer. 2. Only then switch on. */
+    portENTER_CRITICAL(&s_relay_guard);
     s_relay_deadline = esp_timer_get_time() + (int64_t)ms * 1000;
+    s_arming = true;
+    s_arming_interrupted = false;
+    portEXIT_CRITICAL(&s_relay_guard);
+
     err = esp_timer_start_once(s_relay_off_timer, (uint64_t)ms * 1000);
-    if (err != ESP_OK) {
-        if (gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL) != ESP_OK) {
+    bool timer_started = err == ESP_OK;
+    bool aborted = false;
+    esp_err_t off_err = ESP_OK;
+    portENTER_CRITICAL(&s_relay_guard);
+    s_arming = false;
+    if (err != ESP_OK || s_arming_interrupted || !s_ready ||
+        esp_timer_get_time() >= s_relay_deadline) {
+        aborted = true;
+        if (err == ESP_OK) err = ESP_ERR_INVALID_STATE;
+        off_err = gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL);
+        if (off_err != ESP_OK) s_ready = false;
+    } else {
+        err = gpio_set_level(RELAY_GPIO, RELAY_ACTIVE_LEVEL);
+        if (err != ESP_OK) {
             s_ready = false;
-            ESP_LOGE(TAG, "relay OFF failed after timer start failure");
+            off_err = gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL);
         }
-        ESP_LOGE(TAG, "off timer start failed (%s)", esp_err_to_name(err));
-        goto out;
     }
-    err = gpio_set_level(RELAY_GPIO, RELAY_ACTIVE_LEVEL);
-    if (err != ESP_OK) {
-        s_ready = false;
-        if (gpio_set_level(RELAY_GPIO, RELAY_OFF_LEVEL) != ESP_OK) {
-            ESP_LOGE(TAG, "relay OFF failed after GPIO error");
+    portEXIT_CRITICAL(&s_relay_guard);
+
+    if (off_err != ESP_OK) ESP_LOGE(TAG, "relay OFF failed (%s)", esp_err_to_name(off_err));
+    if (aborted && timer_started) {
+        esp_err_t stop_err = esp_timer_stop(s_relay_off_timer);
+        if (stop_err != ESP_OK && stop_err != ESP_ERR_INVALID_STATE) {
+            portENTER_CRITICAL(&s_relay_guard);
+            s_ready = false;
+            portEXIT_CRITICAL(&s_relay_guard);
+            ESP_LOGE(TAG, "off timer stop failed (%s)", esp_err_to_name(stop_err));
         }
-        ESP_LOGE(TAG, "relay ON failed (%s)", esp_err_to_name(err));
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "relay pulse failed (%s)", esp_err_to_name(err));
         goto out;
     }
     ESP_LOGI(TAG, "relay ON for %u ms", (unsigned)ms);

@@ -18,10 +18,13 @@ static entry_t entries[32];
 static esp_err_t partition_result;
 static int erase_calls, gpio_level;
 static int64_t clock_us;
-static bool start_fails, expire_during_start, blob_write_fails, gpio_off_fails;
+static bool start_fails, expire_during_start, delay_during_start, blob_write_fails, gpio_off_fails;
 static void (*timer_callback)(void *);
 static pthread_t callback_thread;
 static atomic_bool callback_attempted_lock, callback_done;
+static atomic_bool timer_armed;
+static uint64_t timer_expiry;
+static bool callback_completed_during_start;
 static _Thread_local bool in_callback;
 
 const char *esp_err_to_name(esp_err_t err) { (void)err; return "test"; }
@@ -52,16 +55,30 @@ static void *expire(void *unused) {
 esp_err_t esp_timer_start_once(esp_timer_handle_t timer, uint64_t timeout) {
     (void)timer;
     if (start_fails) return ESP_ERR_INVALID_STATE;
+    timer_expiry = (uint64_t)clock_us + timeout;
+    atomic_store(&timer_armed, true);
     if (expire_during_start) {
         clock_us += (int64_t)timeout;
+        atomic_store(&timer_armed, false);
         atomic_store(&callback_attempted_lock, false);
         atomic_store(&callback_done, false);
         assert(pthread_create(&callback_thread, NULL, expire, NULL) == 0);
         while (!atomic_load(&callback_attempted_lock) && !atomic_load(&callback_done)) {}
+        callback_completed_during_start = atomic_load(&callback_done);
+    } else if (delay_during_start) {
+        clock_us += (int64_t)timeout;
     }
     return ESP_OK;
 }
-esp_err_t esp_timer_stop(esp_timer_handle_t timer) { (void)timer; return ESP_OK; }
+esp_err_t esp_timer_stop(esp_timer_handle_t timer) {
+    (void)timer;
+    return atomic_exchange(&timer_armed, false) ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+esp_err_t esp_timer_get_expiry_time(esp_timer_handle_t timer, uint64_t *expiry) {
+    (void)timer;
+    *expiry = atomic_load(&timer_armed) ? timer_expiry : 0;
+    return ESP_OK;
+}
 esp_err_t gpio_set_level(int gpio, int level) {
     (void)gpio;
     if (level == 0 && gpio_off_fails) return ESP_ERR_INVALID_STATE;
@@ -155,19 +172,42 @@ int main(void) {
     assert(relay_unlock_async(3000) != ESP_OK && gpio_level == 0);
     start_fails = false;
     expire_during_start = true;
-    assert(relay_unlock_async(3000) == ESP_OK);
+    assert(relay_unlock_async(3000) != ESP_OK);
     assert(pthread_join(callback_thread, NULL) == 0);
+    assert(callback_completed_during_start);
     assert(gpio_level == 0);
     expire_during_start = false;
+    delay_during_start = true;
+    assert(relay_unlock_async(3000) != ESP_OK);
+    assert(gpio_level == 0 && !atomic_load(&timer_armed));
+    delay_during_start = false;
+    assert(relay_unlock_async(3000) == ESP_OK && gpio_level == 1);
+    expire_during_start = true;
+    assert(relay_unlock_async(3000) != ESP_OK);
+    assert(pthread_join(callback_thread, NULL) == 0);
+    assert(callback_completed_during_start && gpio_level == 0);
+    expire_during_start = false;
+    assert(relay_unlock_async(3000) == ESP_OK && gpio_level == 1);
+    clock_us += 1000000;
     assert(relay_unlock_async(3000) == ESP_OK && gpio_level == 1);
     timer_callback(NULL);
     assert(gpio_level == 1);
+    assert(atomic_load(&timer_armed));
     clock_us += 3000000;
+    atomic_store(&timer_armed, false);
     timer_callback(NULL);
     assert(gpio_level == 0);
     assert(relay_unlock_async(3000) == ESP_OK && gpio_level == 1);
+    atomic_store(&timer_armed, false);
+    timer_callback(NULL);
+    assert(gpio_level == 0);
+    assert(relay_unlock_async(3000) == ESP_ERR_INVALID_STATE);
+
+    relay_init();
+    assert(relay_unlock_async(3000) == ESP_OK && gpio_level == 1);
     gpio_off_fails = true;
     clock_us += 3000000;
+    atomic_store(&timer_armed, false);
     timer_callback(NULL);
     assert(relay_unlock_async(3000) == ESP_ERR_INVALID_STATE);
     return 0;
