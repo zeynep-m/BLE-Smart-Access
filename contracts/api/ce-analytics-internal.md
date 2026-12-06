@@ -14,7 +14,7 @@ Batch job: fits the Isolation Forest on the window and scores every event.
 
 Request `{"events": [<AccessLog>], "contamination": 0.05}` (empty `events` = pull from the backend).
 
-Response `{"events": 9876, "flagged": 412, "seconds": 0.41, "scores": [{"logId":"door-3-17","score":0.73,"label":"suspicious","topFactors":["door rarely used by this user"],"scoredAt":"...Z","modelVersion":"iforest-3"}]}`. `score` is in [0, 1] on a scale fixed when the model is trained, so an event scores the same alone or in a large batch: 0 = the training median, 0.5 = the forest's flag threshold, 0.8 = rarer than 1 in 200 training events. `label` is `normal` (not flagged), `suspicious` (flagged, score ≥ 0.5) or `anomalous` (flagged, score ≥ 0.8). The backend applies no thresholds of its own (SW answer, 2026-11-22).
+Response `{"events": 9876, "flagged": 412, "seconds": 0.41, "scores": [{"logId":"evt-0b7e4c2a-9d1f-5a3b-8c6e-2f4a1d9b7e30","score":0.73,"label":"suspicious","topFactors":["door rarely used by this user"],"scoredAt":"...Z","modelVersion":"iforest-3"}]}`. `score` is in [0, 1] on a scale fixed when the model is trained, so an event scores the same alone or in a large batch: 0 = the training median, 0.5 = the forest's flag threshold, 0.8 = rarer than 1 in 200 training events. `label` is `normal` (not flagged), `suspicious` (flagged, score ≥ 0.5) or `anomalous` (flagged, score ≥ 0.8). The backend applies no thresholds of its own (SW answer, 2026-11-22).
 
 ## Writing scores to the backend (ML task 16, SW-T33)
 

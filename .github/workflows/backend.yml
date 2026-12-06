@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - "services/backend/**"
+      - "services/security/**"
       - ".github/workflows/backend.yml"
   push:
     branches: [main]
     paths:
       - "services/backend/**"
+      - "services/security/**"
       - ".github/workflows/backend.yml"
 
 permissions:
@@ -37,12 +39,28 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/ble_access
       PGPASSWORD: postgres
+      # The real CE security service (services/security) in development mode, for the *.ce.test.js files.
+      CE_TEST_URL: http://localhost:8100
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Start the CE security service (development keys)
+        working-directory: services/security
+        env:
+          CE_DEV_MODE: "1"
+        run: |
+          pip install -r requirements.txt
+          nohup python -m uvicorn ce_security.api.app:app --port 8100 > "$RUNNER_TEMP/ce-security.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:8100/healthz && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/ce-security.log"; exit 1
 
       - name: Install dependencies
         run: if [ -f package-lock.json ]; then npm ci; else npm install; fi

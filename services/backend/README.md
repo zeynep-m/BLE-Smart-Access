@@ -42,13 +42,20 @@ running inside the Compose network should use `db:5432`.
 The credentials in `.env.example` are for throwaway local development only. Do
 not use them for a shared or deployed database, and do not commit `.env`.
 
-The migrations are [0001_initial_schema.sql](migrations/0001_initial_schema.sql), [0002_notifications.sql](migrations/0002_notifications.sql), and [0003_ble_ids_and_active_device.sql](migrations/0003_ble_ids_and_active_device.sql). The third migration is the SW-T3 follow-up required by the SW-T4 contract: it assigns immutable BLE IDs to users and doors and permits at most one active device per door. Execute them against local development data only if you are not using the Compose initialization mount. Verify the result with:
+The migrations are [0001_initial_schema.sql](migrations/0001_initial_schema.sql), [0002_notifications.sql](migrations/0002_notifications.sql), [0003_ble_ids_and_active_device.sql](migrations/0003_ble_ids_and_active_device.sql), [0004_auth_credentials.sql](migrations/0004_auth_credentials.sql), [0005_door_settings.sql](migrations/0005_door_settings.sql) and any later files in [migrations](migrations). The third migration is the SW-T3 follow-up required by the SW-T4 contract: it assigns immutable BLE IDs to users and doors and permits at most one active device per door. 0004 adds password login and refresh tokens, and 0005 adds the door settings. Compose applies all of them in number order on an empty volume, then loads `database/seed.sql`; `src/compose-init.test.js` checks that every migration is mounted. PostgreSQL runs these files only when the volume is first created, so after pulling a new migration run `docker compose down -v` and `docker compose up -d db` again. Execute the files by hand, in number order, only if you are not using the Compose initialization mount. Verify the result with:
 
 ```sql
 SELECT table_name
 FROM information_schema.tables
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
+```
+
+To sign in locally, give a seed user a password (with the `POSTGRES_*` values from `.env`), then start the backend:
+
+```sh
+node src/auth/set-password.js user001@example.test "a long local password"
+npm start
 ```
 
 The SW-T9 notification migration adds storage for recipient-scoped, read-state notifications. API routes and payloads remain governed by the SW-T4 contract. To stop the local database, run `docker compose down`; to erase local data and start fresh, run `docker compose down -v`. If the database password in `.env` changes after the database has been initialized, recreate the local volume with `docker compose down -v` before starting it again.
