@@ -14,6 +14,7 @@ services:
       - ./services/backend/migrations/0003_ble_ids_and_active_device.sql:/docker-entrypoint-initdb.d/03-ble-ids-and-active-device.sql:ro
       - ./services/backend/migrations/0004_auth_credentials.sql:/docker-entrypoint-initdb.d/04-auth-credentials.sql:ro
       - ./services/backend/migrations/0005_door_settings.sql:/docker-entrypoint-initdb.d/05-door-settings.sql:ro
+      - ./services/backend/migrations/0006_door_sync.sql:/docker-entrypoint-initdb.d/06-door-sync.sql:ro
       - ./database/seed.sql:/docker-entrypoint-initdb.d/90-seed.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]

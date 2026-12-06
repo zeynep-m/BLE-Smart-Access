@@ -24,15 +24,32 @@ info:
       and `DoorUpdate` accepts `deviceId` to replace the device.
     - Local server is plain `http://localhost:3000`; HTTPS applies to shared/demo servers.
 
-    Changes in 0.3.3 (review of PR #36, admin endpoints):
-    - Door event log ids are `evt-<eventId>` (the `access_events.event_id` UUID, CE's
+    Changes in 0.3.3 (device routes as implemented in SW-T35, CE-T7 credential v1, contracts/offline-sync):
+    - `GET /doors/{bleDoorId}/revocations` and `POST /doors/{bleDoorId}/logs` keep the door's `bleId` (the door
+      UUID is accepted too). Revocations need `?nonce=<32 hex>` from the door.
+    - The revocation fetch is signed by the door (`X-CE-Tag`, label `ce-revreq/v1`, OQ-8); a missing or wrong
+      tag gets 401 and nothing is signed. The list carries the door's nonce and its `config`.
+    - The log ack is signed for the door (`X-CE-Tag` on the response, label `ce-logack/v1`, OQ-13).
+    - Device bodies stay in the CE format byte for byte (`RevocationListMessage`, `LogBatch`), because the MAC
+      covers the exact bytes. Revocation requests are rate limited per door (429).
+    - `POST /doors` returns `doorKey` from the CE security service (`/internal/v1/doors/key`); without CE the
+      door is not created (503).
+    - `Door.offlineMode` (`doors.offline_mode`) is the single source of the per-door offline policy;
+      CE's `allow` / `deny` = API `enabled` / `disabled`.
+    - `503 ServiceUnavailable` when the CE security service is unreachable (the door retries).
+    - Review of PR #38: revocation lists cover the last 10 minutes (not 24 hours), leave out re-granted active
+      users, and are never cut: more than 256 users is `503 REVOCATION_LIST_TOO_LARGE`.
+    - Second review of PR #38: a re-granted user stays on the list for 90 s after the revoke (old credentials
+      live up to 60 s); over 256 users only entries older than 90 s may be left out, else 503.
+    - Review of PR #36: door event log ids are `evt-<eventId>` (the `access_events.event_id` UUID, CE's
       uuid5("<device_id>:<seq>")) instead of `door-<bleDoorId>-<seq>`, which repeats after a device
       replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
-    - `Schedule` is stored exactly as sent and read by the CE policy engine in this shape; `endTime` before
-      `startTime` is an overnight window, `startTime` equal to `endTime` is rejected (omit the schedule for 24/7).
-    - `PATCH /permissions/{id}` that narrows a permission (later `validFrom`, earlier or new `validUntil`, or a
-      schedule that is not 24/7 any more) revokes the user's open credentials for that door and bumps the door's
-      policy version, like a revoke. Widening changes leave them alone.
+    - Review of PR #36: `Schedule` is stored exactly as sent and read by the CE policy engine in this shape;
+      `endTime` before `startTime` is an overnight window, `startTime` equal to `endTime` is rejected.
+    - Review of PR #36: `PATCH /permissions/{id}` that narrows a permission (later `validFrom`, earlier or new
+      `validUntil`, or a schedule that is not 24/7 any more) revokes the user's open credentials for that door and
+      bumps the door's policy version, like a revoke. Widening changes leave them alone. The door's revocation
+      list then carries the user for 90 s (see the revocations route).
 
     Changes in 0.3.1:
     - Notification endpoints for SW-T9 (`contracts/api/notifications.md`): `GET /me/notifications`,
@@ -586,7 +603,9 @@ paths:
     patch:
       tags: [Doors]
       summary: Update door settings or replace its device (admin)
-      description: Changes to `offlineMode`, `rssiThreshold` or `failMode` reach the device on its next sync.
+      description: |
+        `doors.offline_mode`, `rssi_threshold` and `fail_mode` are the single source of these settings.
+        They reach the device when it is provisioned (OQ-6); pushing changes on sync needs a CE format change.
       requestBody:
         required: true
         content:
@@ -1008,18 +1027,37 @@ paths:
   /doors/{bleDoorId}/revocations:
     get:
       tags: [Device]
-      summary: Signed revocation list for one door (CE format)
+      summary: Signed revocation list for one door (CE format, SW-T35)
       description: |
-        Polled by the door at least every 10 minutes. The body is the exact bytes the tag covers; the door
-        verifies `X-CE-Tag` before parsing, rejects other doors' lists and any version lower than the one it
-        holds (rollback), then stores the list in flash. Format owned by CE (INTERFACES §5).
-        [OPEN] OQ-8: the request itself is not authenticated yet.
-      security: []
+        Pulled by the door at least every minute (a door counts as offline after 10 minutes without an accepted
+        list). The backend picks the users with a grant on this door who were disabled, or whose grant on this
+        door was revoked, in the last 10 minutes (as user `bleId`s), and asks the CE service to sign
+        them with `version = door_devices.policy_version`, the door's nonce and the door settings
+        (`doors.offline_mode`, `doors.rssi_threshold`). The body is returned byte for byte.
+        The door verifies `X-CE-Tag` before parsing and rejects another door's list, a different nonce and any
+        version lower than the one it holds (contracts/offline-sync).
+
+        The window is short because a credential works for at most 60 s and revoked users get no new ones.
+        A user who is active again and holds a grant on this door that is valid now is left out (re-grant), but
+        only 90 s after the change: until then a credential from the old grant (60 s at the door) could still
+        open it, e.g. outside a more restrictive new schedule. A user whose grant here was narrowed in place
+        (`PATCH /permissions`) is listed for the same 90 s, so credentials issued under the old rules stop working.
+        No user whose credential may still work is ever left out: with more than 256 users the newest 256 are
+        signed only if everyone left out changed more than 90 s ago; otherwise the backend answers 503
+        `REVOCATION_LIST_TOO_LARGE` and signs nothing. The door keeps its old list and counts as offline after
+        10 minutes without a new one (contracts/offline-sync describes what that means for the door).
+
+        Request authentication (OQ-8): the door sends `X-CE-Tag = hex(HMAC-SHA256(door_key,
+        "ce-revreq/v1\n" + bleDoorId + "\n" + nonce))`. The backend passes it to the CE service with the sign call;
+        a missing or wrong tag gets 401 and no list. Requests are also limited to 30 per minute per door (429).
+      security:
+        - deviceTag: []
       parameters:
-        - $ref: '#/components/parameters/BleDoorId'
+        - $ref: '#/components/parameters/DeviceDoorId'
+        - $ref: '#/components/parameters/SyncNonce'
       responses:
         '200':
-          description: Revocation list
+          description: Revocation list, exact bytes signed by the CE service
           headers:
             X-CE-Tag:
               description: 'hex(HMAC-SHA256(door_key, "ce-revlist/v1\n" + body))'
@@ -1027,21 +1065,33 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RevocationListMessage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Missing or wrong request `X-CE-Tag`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /doors/{bleDoorId}/logs:
     post:
       tags: [Device]
-      summary: Upload queued door events (offline log ingestion, CE format)
+      summary: Upload queued door events (offline log ingestion, SW-T35 / CE-T13)
       description: |
-        SW-T35 / CE-T13. Idempotent on `(bleDoorId, seq)`: a batch whose ack was lost is sent again and the
-        repeats are counted in `duplicates`, never stored twice (the "0 records lost over 20 reconnect cycles"
-        criterion). The door deletes records up to `ackUpTo`. The door has no wall clock: the server
-        reconstructs `occurredAt` for records from the current boot; older records keep `occurredAt: null` (OQ-4).
+        The backend sends the raw body and `X-CE-Tag` to the CE service (`POST /internal/v1/log-batches/verify`),
+        maps the user `bleId`s to users (an unknown one is stored without a user), stores the rows in
+        `access_events` and only then answers with `ackUpTo` and the `X-CE-Tag` that CE made for this ack
+        (`ce-logack/v1`, OQ-13). The door deletes records up to `ackUpTo` only if that tag verifies. Idempotent on `(device_id, seq)`: a batch whose ack was lost is sent again and the repeats are
+        counted in `duplicates`, never stored twice. The door has no clock: for records of the current boot the
+        time is reconstructed from its uptime (`time_source = device_uptime`); older records get the receipt time
+        (`server_receipt`). Records with `offline: true` are stored with `offline_review_required = true`.
+        A `granted` record with a `credential_id` marks that issuance `consumed`.
       security:
         - deviceTag: []
       parameters:
-        - $ref: '#/components/parameters/BleDoorId'
+        - $ref: '#/components/parameters/DeviceDoorId'
       requestBody:
         required: true
         content:
@@ -1050,12 +1100,26 @@ paths:
       responses:
         '200':
           description: Batch processed
+          headers:
+            X-CE-Tag:
+              description: 'hex(HMAC-SHA256(door_key, "ce-logack/v1\n" + bleDoorId + "\n" + ackUpTo + "\n" + hex(SHA-256(request body))))'
+              schema: { type: string, pattern: '^[0-9a-f]{64}$' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LogBatchAck' }
         '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
+        '401':
+          description: Missing or wrong `X-CE-Tag`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413':
+          description: Batch larger than 64 KiB
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   # ---------------- Risk ----------------
   /risk/scores:
@@ -1215,11 +1279,13 @@ components:
       in: header
       name: X-CE-Tag
       description: |
-        `hex(HMAC-SHA256(door_key, label + "\n" + body))` over the exact request or response body, with label
-        `ce-logbatch/v1` (door -> backend) or `ce-revlist/v1` (backend -> door). No timestamp: the door has no clock;
-        replays are harmless because ingest is idempotent on `seq` and lists cannot roll back.
-        `door_key` is the per-door key derived from the CE master key; the labels keep these MACs separate from
-        the credential MAC (replaces the `K_api` / `K_door` split in SW-T6 §5).
+        `hex(HMAC-SHA256(door_key, label + "\n" + data))`. Labels: `ce-logbatch/v1` over the batch body and
+        `ce-revreq/v1` over `bleDoorId + "\n" + nonce` (door -> backend); `ce-revlist/v1` over the list body and
+        `ce-logack/v1` over the ack (backend -> door, made by CE). `door_key` =
+        `HMAC-SHA256(CE_MASTER_KEY, "ce-door-key/v1/<bleId>")`, held only by the door and the CE security
+        service (the backend shows it once at `POST /doors` and never stores it); verifying and signing is done by
+        CE (`contracts/api/ce-security-internal.md`). No timestamp: the door has no clock. Replayed batches are
+        harmless (ingest is idempotent on `(device_id, seq)`) and a list is bound to the door's fresh nonce.
 
   parameters:
     Limit:
@@ -1251,12 +1317,23 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
-    BleDoorId:
+    DeviceDoorId:
       name: bleDoorId
       in: path
       required: true
-      description: The door's u32 `bleId` (the id inside the credential and the advertisement)
-      schema: { type: integer, minimum: 1, maximum: 4294967295 }
+      description: |
+        The door's `bleId` (`doors.ble_id`, the id the door signs and the credential carries). The door UUID is
+        accepted too. Only doors with an active device are served; others get 404.
+      schema:
+        oneOf:
+          - { type: integer, minimum: 1, maximum: 4294967295 }
+          - { type: string, format: uuid }
+    SyncNonce:
+      name: nonce
+      in: query
+      required: true
+      description: 16 random bytes from the door, fresh for every fetch, as 32 lower-case hex characters.
+      schema: { type: string, pattern: '^[0-9a-f]{32}$' }
     LogId:
       name: logId
       in: path
@@ -1308,6 +1385,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    ServiceUnavailable:
+      description: A required internal service (the CE security service) is unreachable; retry later
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
     TooManyRequests:
       description: Rate limit exceeded
       headers:
@@ -1341,6 +1423,7 @@ components:
                 - RATE_LIMITED
                 - DEVICE_AUTH_FAILED
                 - UPSTREAM_UNAVAILABLE
+                - REVOCATION_LIST_TOO_LARGE
                 - INTERNAL_ERROR
             message: { type: string }
             details:
@@ -1549,7 +1632,10 @@ components:
         offlineMode:
           type: string
           enum: [enabled, disabled]
-          description: Per-door switch from the hybrid policy (AD-T1). `disabled` means no offline grants.
+          description: |
+            Per-door switch from the hybrid policy (AD-T1, ADR-0003). Single source: `doors.offline_mode`.
+            CE / firmware value: `enabled` = `allow` (verify offline and flag for review),
+            `disabled` = `deny` (refuse with `OFFLINE_NOT_ALLOWED` while offline).
         rssiThreshold:
           type: integer
           minimum: -100
@@ -1841,21 +1927,36 @@ components:
     # ---- device (CE formats, INTERFACES §5-6) ----
     RevocationListMessage:
       type: object
-      required: [type, doorId, version, userIds]
+      description: CE format (contracts/offline-sync, CE-T7); the MAC (`ce-revlist/v1`) covers these exact bytes.
+      required: [type, doorId, version, userIds, nonce]
       properties:
         type: { type: string, const: revocation-list }
         doorId: { $ref: '#/components/schemas/BleId' }
-        version: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 0, description: '`door_devices.policy_version`' }
         userIds:
           type: array
+          maxItems: 256
           description: Revoked users' `bleId`, ascending
           items: { $ref: '#/components/schemas/BleId' }
-      example: { type: revocation-list, doorId: 101, version: 3, userIds: [5, 17] }
+        nonce: { type: string, pattern: '^[0-9a-f]{32}$', description: The nonce from the request }
+        config:
+          type: object
+          description: Door settings, from `doors.offline_mode` and `doors.rssi_threshold`
+          properties:
+            offlineMode: { type: string, enum: [enabled, disabled] }
+            rssiThreshold: { type: integer, minimum: -100, maximum: 0 }
+      example:
+        type: revocation-list
+        doorId: 101
+        version: 12
+        userIds: [5, 17]
+        nonce: 00112233445566778899aabbccddeeff
+        config: { offlineMode: enabled, rssiThreshold: -70 }
     LogRecord:
       type: object
       required: [seq, bootId, event, reason]
       properties:
-        seq: { type: integer, minimum: 1 }
+        seq: { type: integer, minimum: 1, description: Per device, never reused }
         bootId: { type: integer }
         uptimeMs: { type: integer }
         event: { type: string, enum: [GRANTED, DENIED] }
@@ -1869,15 +1970,17 @@ components:
           oneOf:
             - $ref: '#/components/schemas/CredentialId'
             - type: 'null'
-        rssi: { type: [integer, 'null'] }
+        rssi: { type: [number, 'null'], description: dBm measured by the door }
+        offline: { type: boolean, description: The door was offline when it decided (review if GRANTED) }
     LogBatch:
       type: object
+      description: CE format (contracts/offline-sync), signed with label `ce-logbatch/v1`.
       required: [type, doorId, bootId, uptimeMs, records]
       properties:
         type: { type: string, const: log-batch }
         doorId: { $ref: '#/components/schemas/BleId' }
         bootId: { type: integer }
-        uptimeMs: { type: integer }
+        uptimeMs: { type: integer, description: Door uptime when the batch was sent }
         records:
           type: array
           items: { $ref: '#/components/schemas/LogRecord' }
@@ -1889,7 +1992,7 @@ components:
         duplicates: { type: integer, minimum: 0 }
         ackUpTo:
           type: integer
-          description: Highest `seq` in the batch; the door deletes records up to it
+          description: Highest `seq` in the batch; the door deletes records up to it if the `X-CE-Tag` verifies
 
     # ---- risk / dashboard ----
     # ---- notifications ----
