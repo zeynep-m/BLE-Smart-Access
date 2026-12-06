@@ -78,3 +78,16 @@ menu "Example Configuration"
             Use this option to enable resolving peer's address.
 
 endmenu
+
+menu "Door firmware (EEE)"
+
+    config DOOR_DEV_ALLOW_UNSYNCED
+        bool "TEST ONLY: allow unlocks before the first revocation-list sync"
+        default n
+        help
+            The door refuses every unlock until it has applied a signed revocation
+            list (Wi-Fi sync). For bench tests before the sync exists, this allows
+            unlocks while never synced; events are flagged offline for review.
+            Never enable it on an installed door.
+
+endmenu

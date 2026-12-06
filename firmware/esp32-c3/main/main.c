@@ -19,6 +19,7 @@
 
 #include "esp_log.h"
 #include "nvs_flash.h"
+#include "access_log.h"
 /* BLE */
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -574,6 +575,7 @@ app_main(void)
     }
     ESP_ERROR_CHECK(ret);
     door_config_load();   /* door ids and key from NVS */
+    access_log_init();    /* access log (logs partition), boot_id++ */
 
     ret = nimble_port_init();
     if (ret != ESP_OK) {
