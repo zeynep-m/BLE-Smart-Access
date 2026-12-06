@@ -4,7 +4,8 @@ Date: 2026-12-06
 
 ## Automated and mocked checks
 
-- `npm test`: 31 dashboard tests passed, including fragmented stream frames,
+- `npm test`: 36 dashboard tests passed after integrating the permissions
+  changes, including fragmented stream frames,
   bearer-header authentication, session termination, reconnects and timeouts.
 - `npm run build` and `npm run lint`: passed.
 - Mocked browser test: initial page load, update-triggered reload, resync,
@@ -15,6 +16,11 @@ Date: 2026-12-06
 
 - A tester reported that live updates connected over the local network and
   connected again after leaving and returning to Access Records.
+- After integrating permissions, the tester reported that a safe test
+  access-log event appeared automatically without refreshing.
+- The tester took the browser offline, had another test event generated, and
+  reported that the dashboard reconnected and displayed the missed record
+  after returning online.
 - The records list loaded. The dashboard warned and loaded the list when the
   stream did not become ready through the temporary Cloudflare tunnel.
 - A teammate reported that the backend emitted `ready` directly on localhost;
@@ -25,6 +31,7 @@ Date: 2026-12-06
 
 ## Not tested
 
-- Delivery of a real access-log or risk-update event to the dashboard.
-- Recovery from an actual network outage while remaining on the page.
+- Delivery of a real risk-update event to the dashboard.
+- Recovery from an actual network outage (the recovery test used the
+  browser's offline setting).
 - Door authentication, unlocking or the end-to-end hardware pipeline.

@@ -85,7 +85,7 @@ export function HomeScreen({ navigation, route }: Props) {
       ))}
 
       <Pressable onPress={() => navigation.navigate("AccessHistory")} style={styles.howLink} accessibilityRole="button">
-        <Text style={styles.howText}>Access history (demo)</Text>
+        <Text style={styles.howText}>Access history</Text>
       </Pressable>
       <Pressable onPress={() => navigation.navigate("Help")} style={styles.howLink} accessibilityRole="button">
         <Text style={styles.howText}>How it works</Text>

@@ -5,55 +5,10 @@ import { dashboardTitle } from "./config";
 import { login, logout, type DashboardSession } from "./auth";
 import { UsersView } from "./UsersView";
 import { AccessRecordsView } from "./AccessRecordsView";
+import { PermissionsView } from "./PermissionsView";
 import logo from "./assets/logo.png";
 
-type UserStatus = "Active" | "Inactive";
 type AdminRole = "Administrator" | "Viewer";
-
-type User = {
-  id: string;
-  name: string;
-  email: string;
-  department: string;
-  status: UserStatus;
-};
-
-const demoUsers: User[] = [
-  { id: "U-1042", name: "Mina Aydın", email: "mina@example.com", department: "Facilities", status: "Active" },
-  { id: "U-1043", name: "Can Korkmaz", email: "can@example.com", department: "Operations", status: "Active" },
-  { id: "U-1044", name: "Elif Sarı", email: "elif@example.com", department: "Security", status: "Active" },
-  { id: "U-1045", name: "Deniz Kaya", email: "deniz@example.com", department: "Facilities", status: "Inactive" },
-  { id: "U-1046", name: "Ayşe Demir", email: "ayse@example.com", department: "Human Resources", status: "Active" },
-];
-
-type PermissionStatus = "Active" | "Expiring" | "Expired" | "Revoked";
-
-type Door = {
-  id: string;
-  name: string;
-  location: string;
-};
-
-type Permission = {
-  id: string;
-  userId: string;
-  doorId: string;
-  validFrom: string;
-  validUntil: string;
-  status: PermissionStatus;
-};
-
-const initialDoors: Door[] = [
-  { id: "D-104", name: "Main entrance", location: "Building A, Floor 1" },
-  { id: "D-210", name: "Server room", location: "Building A, Floor 2" },
-  { id: "D-017", name: "Storage", location: "Building B, Basement" },
-];
-
-const initialPermissions: Permission[] = [
-  { id: "P-001", userId: "U-1042", doorId: "D-104", validFrom: "2026-11-20 09:00", validUntil: "2026-11-27 17:00", status: "Active" },
-  { id: "P-002", userId: "U-1043", doorId: "D-210", validFrom: "2026-11-18 08:00", validUntil: "2026-11-22 18:00", status: "Expiring" },
-  { id: "P-003", userId: "U-1044", doorId: "D-017", validFrom: "2026-10-01 08:00", validUntil: "2026-10-31 18:00", status: "Expired" },
-];
 
 function LoginScreen({ onLogin, sessionExpired }: { onLogin: (session: DashboardSession) => void; sessionExpired: boolean }) {
   const [email, setEmail] = useState("");
@@ -112,16 +67,12 @@ function App() {
     setSession(null);
     setSessionExpired(true);
   }, []);
-  const [toast, setToast] = useState("");
   const [activePage, setActivePage] = useState<"users" | "permissions" | "records">(() => {
     const hash = window.location.hash;
     if (hash === "#permissions") return "permissions";
     if (hash === "#records") return "records";
     return "users";
   });
-  const [permissions, setPermissions] = useState(initialPermissions);
-  const [permissionFormOpen, setPermissionFormOpen] = useState(false);
-  const [revokingPermission, setRevokingPermission] = useState<Permission | null>(null);
 
   useEffect(() => {
     const updatePageFromHash = () => {
@@ -193,155 +144,20 @@ function App() {
           <div><span className="breadcrumb">Home / {activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</span><h1>{activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</h1></div>
           <select className="role-chip role-select" value={role} onChange={(event) => setRole(event.target.value as AdminRole)} aria-label="Preview role"><option>Administrator</option><option>Viewer</option></select>
         </header>
-        <div className="demo-notice" role="note">Permissions and role preview use demo data only. Their changes are not saved.</div>
+        <div className="demo-notice" role="note">The role preview only changes dashboard controls. The backend enforces administrator access.</div>
 
         {activePage === "users" ? (
           <UsersView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "permissions" ? (
-          <PermissionsView
-            users={demoUsers}
-            doors={initialDoors}
-            permissions={permissions}
-            onAssign={() => setPermissionFormOpen(true)}
-            onRevoke={setRevokingPermission}
-            role={role}
-          />
+          <PermissionsView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : (
           <AccessRecordsView token={session.accessToken} onUnauthorized={handleUnauthorized} />
         )}
       </div>
 
-      {permissionFormOpen && (
-        <PermissionForm
-          users={demoUsers}
-          doors={initialDoors}
-          permissions={permissions}
-          onCancel={() => setPermissionFormOpen(false)}
-          onSave={(permission) => {
-            setPermissions((current) => [permission, ...current]);
-            setPermissionFormOpen(false);
-            setToast("Permission saved.");
-          }}
-        />
-      )}
-      {revokingPermission && <ConfirmDialog title="Revoke access?" description={`This permission for ${demoUsers.find((user) => user.id === revokingPermission.userId)?.name ?? "the user"} to open ${revokingPermission.doorId} will be revoked. Past access records are kept.`} confirmLabel="Revoke access" onCancel={() => setRevokingPermission(null)} onConfirm={() => { setPermissions((current) => current.map((permission) => permission.id === revokingPermission.id ? { ...permission, status: "Revoked" } : permission)); setRevokingPermission(null); setToast("Permission revoked."); }} />}
-      {toast && <button className="toast" type="button" onClick={() => setToast("")} aria-live="polite">✓ {toast}</button>}
     </div>
   );
 }
 
-
-function PermissionsView({ users, doors, permissions, onAssign, onRevoke, role }: { users: User[]; doors: Door[]; permissions: Permission[]; onAssign: () => void; onRevoke: (permission: Permission) => void; role: AdminRole }) {
-  const [userFilter, setUserFilter] = useState("All");
-  const [doorFilter, setDoorFilter] = useState("All");
-  const [statusFilter, setStatusFilter] = useState<"All" | PermissionStatus>("All");
-  const filtered = permissions.filter((permission) => {
-    return (userFilter === "All" || permission.userId === userFilter)
-      && (doorFilter === "All" || permission.doorId === doorFilter)
-      && (statusFilter === "All" || permission.status === statusFilter);
-  });
-
-  return (
-    <main className="content">
-      <section className="page-heading">
-        <div><p className="eyebrow">PERMISSION MANAGEMENT</p><h2>Access Permissions</h2></div>
-        {role === "Administrator" && <button className="primary-button" type="button" onClick={onAssign}>+ Assign access</button>}
-      </section>
-      <section className="permission-toolbar" aria-label="Permission filters">
-        <label>User<select value={userFilter} onChange={(event) => setUserFilter(event.target.value)}><option>All</option>{users.filter((user) => user.status === "Active").map((user) => <option key={user.id} value={user.id}>{user.name} ({user.id})</option>)}</select></label>
-        <label>Door<select value={doorFilter} onChange={(event) => setDoorFilter(event.target.value)}><option>All</option>{doors.map((door) => <option key={door.id} value={door.id}>{door.name} ({door.id})</option>)}</select></label>
-        <label>Status<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as "All" | PermissionStatus)}><option>All</option><option>Active</option><option>Expiring</option><option>Expired</option><option>Revoked</option></select></label>
-      </section>
-      <div className="table-wrap">
-        <table>
-          <thead><tr><th>User</th><th>Door</th><th>Valid from</th><th>Valid until</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>
-            {filtered.map((permission) => {
-              const user = users.find((item) => item.id === permission.userId);
-              const door = doors.find((item) => item.id === permission.doorId);
-              const canRevoke = permission.status === "Active" || permission.status === "Expiring";
-              return (
-                <tr key={permission.id} className={permission.status === "Expired" || permission.status === "Revoked" ? "muted-row" : ""}>
-                  <td><strong>{user?.name}</strong><span className="department mono">{permission.userId}</span></td>
-                  <td><strong>{door?.name}</strong><span className="department mono">{permission.doorId}</span></td>
-                  <td className="mono">{permission.validFrom}</td>
-                  <td className="mono">{permission.validUntil}</td>
-                  <td><span className={`permission-status ${permission.status.toLowerCase()}`}><span aria-hidden="true">●</span>{permission.status}</span></td>
-                  <td>{role === "Administrator" && canRevoke ? <button className="danger-link" type="button" onClick={() => onRevoke(permission)}>Revoke</button> : <span className="no-action">—</span>}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {filtered.length === 0 && <div className="empty-state"><strong>No permissions match your filters</strong><span>Reset the filters or assign new access.</span></div>}
-      </div>
-      <footer className="table-footer"><span>Showing {filtered.length} of {permissions.length} permissions</span><span>1 of 1</span></footer>
-    </main>
-  );
-}
-
-function PermissionForm({ users, doors, permissions, onCancel, onSave }: { users: User[]; doors: Door[]; permissions: Permission[]; onCancel: () => void; onSave: (permission: Permission) => void }) {
-  const [userId, setUserId] = useState("");
-  const [doorId, setDoorId] = useState("");
-  const [validFrom, setValidFrom] = useState("");
-  const [validUntil, setValidUntil] = useState("");
-  const [error, setError] = useState("");
-  const [discardOpen, setDiscardOpen] = useState(false);
-  const dirty = Boolean(userId || doorId || validFrom || validUntil);
-  const requestCancel = () => dirty ? setDiscardOpen(true) : onCancel();
-  const user = users.find((item) => item.id === userId);
-  const door = doors.find((item) => item.id === doorId);
-
-  const validateAndSave = () => {
-    if (!userId || !doorId || !validFrom || !validUntil) {
-      setError("Choose a user, door, start, and end time.");
-      return;
-    }
-    if (new Date(validUntil) <= new Date(validFrom)) {
-      setError("End time must be later than start time.");
-      return;
-    }
-    const overlap = permissions.some((permission) => permission.userId === userId && permission.doorId === doorId && (permission.status === "Active" || permission.status === "Expiring") && new Date(validFrom) < new Date(permission.validUntil.replace(" ", "T")));
-    if (overlap) {
-      setError("This user already has an overlapping active permission for this door.");
-      return;
-    }
-    const format = (value: string) => value.replace("T", " ").slice(0, 16);
-    onSave({ id: `P-${String(Date.now()).slice(-6)}`, userId, doorId, validFrom: format(validFrom), validUntil: format(validUntil), status: "Active" });
-  };
-
-  return (
-    <>
-    <div className="modal-backdrop" role="presentation">
-      <div className="modal form-modal" role="dialog" aria-modal="true" aria-labelledby="permission-title">
-        <div className="modal-header"><div><span className="breadcrumb">Access Permissions / Assign access</span><h2 id="permission-title">Assign access</h2></div><button className="icon-button" type="button" aria-label="Close" onClick={requestCancel}>×</button></div>
-        <form onSubmit={(event) => { event.preventDefault(); validateAndSave(); }}>
-          <div className="form-grid">
-            <label>User *<select value={userId} onChange={(event) => setUserId(event.target.value)}><option value="">Select active user</option>{users.filter((item) => item.status === "Active").map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}</select></label>
-            <label>Door *<select value={doorId} onChange={(event) => setDoorId(event.target.value)}><option value="">Select active door</option>{doors.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}</select></label>
-            <label>Start date and time *<input type="datetime-local" value={validFrom} onChange={(event) => setValidFrom(event.target.value)} /></label>
-            <label>End date and time *<input type="datetime-local" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} /></label>
-          </div>
-          {user && door && validFrom && validUntil && <div className="permission-summary"><strong>Confirmation summary</strong><p>{user.name} can open {door.id} from {validFrom.replace("T", " ")} until {validUntil.replace("T", " ")}.</p></div>}
-          {error && <div className="field-error permission-error" role="alert">{error}</div>}
-          <div className="modal-actions"><button className="secondary-button" type="button" onClick={requestCancel}>Cancel</button><button className="primary-button" type="submit">Save permission</button></div>
-        </form>
-      </div>
-    </div>
-    {discardOpen && <ConfirmDialog title="Discard changes?" description="Your unsaved permission changes will be lost." confirmLabel="Discard changes" onCancel={() => setDiscardOpen(false)} onConfirm={() => { setDiscardOpen(false); onCancel(); }} />}
-    </>
-  );
-}
-
-function ConfirmDialog({ title, description, confirmLabel, onCancel, onConfirm }: { title: string; description: string; confirmLabel: string; onCancel: () => void; onConfirm: () => void }) {
-  return (
-    <div className="modal-backdrop" role="presentation">
-      <div className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
-        <div className="warning-icon">!</div><h2 id="confirm-title">{title}</h2><p>{description}</p>
-        <div className="modal-actions"><button className="secondary-button" type="button" onClick={onCancel}>Cancel</button><button className="danger-button" type="button" onClick={onConfirm}>{confirmLabel}</button></div>
-      </div>
-    </div>
-  );
-}
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

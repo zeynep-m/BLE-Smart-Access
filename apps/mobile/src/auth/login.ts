@@ -33,7 +33,7 @@ export class AuthApiError extends LoginError {
   }
 }
 
-function getApiBaseUrl(): string {
+export function getApiBaseUrl(): string {
   const configuredUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
   if (!configuredUrl) {
     throw new LoginError("Sign-in service is not configured. Set EXPO_PUBLIC_API_BASE_URL.");
