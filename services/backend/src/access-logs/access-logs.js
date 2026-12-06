@@ -10,7 +10,7 @@ import { cursorTime, encodeCursor, isUuid, readQuery } from "../lib/query.js";
 
 const LOG_ID = /^evt-([0-9a-f-]{36})$/;
 
-const SELECT = `
+export const LOG_SELECT = `
   SELECT e.event_id, e.door_id, e.device_sequence, e.user_id, e.credential_ref, e.decision, e.reason_code,
          e.occurred_at_device, e.received_at_server, e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at,
          e.reviewed_by_user_id, r.score AS risk_score, ${cursorTime("e.occurred_at_device")} AS cursor_time,
@@ -92,7 +92,7 @@ export function createAccessLogHandlers({ pool }) {
       if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
       if (q.minRiskScore !== null) where.push(`r.score >= ${p.add(q.minRiskScore)}`);
       const { rows } = await pool.query(
-        `${SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        `${LOG_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY e.occurred_at_device DESC, e.event_id DESC LIMIT ${p.add(q.limit + 1)}`,
         p.values,
       );
@@ -112,7 +112,7 @@ export function createAccessLogHandlers({ pool }) {
     async get({ id }) {
       const eventId = eventIdOf(id);
       if (!eventId) throw notFound("Log entry not found");
-      const { rows } = await pool.query(`${SELECT} WHERE e.event_id = $1`, [eventId]);
+      const { rows } = await pool.query(`${LOG_SELECT} WHERE e.event_id = $1`, [eventId]);
       if (!rows[0]) throw notFound("Log entry not found");
       return { body: toApiLog(rows[0]) };
     },

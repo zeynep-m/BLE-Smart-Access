@@ -50,6 +50,14 @@ info:
       `validUntil`, or a schedule that is not 24/7 any more) revokes the user's open credentials for that door and
       bumps the door's policy version, like a revoke. Widening changes leave them alone. The door's revocation
       list then carries the user for 90 s (see the revocations route).
+    - Review of PR #52: the live log stream checks the token before every event (and every 10 s), ends with
+      `session-ended` on expiry or revoked access, sends `resync` and closes when the database listener drops
+      (503 until it is back), and documents how the dashboard reconnects with a fresh token.
+    - Second review of PR #52: stream events carry a change id (SSE `id:`); reconnecting with `since` (or
+      `Last-Event-ID`) replays every change after it in commit order, so late door uploads and new scores for
+      old logs are not missed. A row that cannot be loaded ends every stream with `resync` `EVENT_LOAD_FAILED`.
+    - Third review of PR #52: change ids are assigned at commit, in commit order, so a transaction that stays
+      open long cannot be skipped by `since`; replayed logs pass the same per-event token check as live ones.
     - Review of PR #50: `POST /risk/scores` never lets an older score replace a newer one for the same
       (`logId`, `modelVersion`): a record whose `scoredAt` is before the stored one is rejected as `STALE_SCORE`
       (the same `scoredAt` again is an idempotent retry). Cursors and date-time filters that are not valid
@@ -969,10 +977,37 @@ paths:
       tags: [Logs]
       summary: Live log monitoring (admin, Server-Sent Events)
       description: |
-        SSE stream for the dashboard live view (SW-T30, SW-T32). Each event is
-        `event: access-log` with `data:` an `AccessLog` JSON object, or `event: risk-update`
-        with `{ logId, riskScore }`. Browsers cannot set headers on EventSource, so the JWT
-        may be passed as `access_token` query parameter on this endpoint only.
+        SSE stream for the dashboard live view (SW-T30, SW-T32). Browsers cannot set headers on EventSource,
+        so the JWT may be passed as `access_token` query parameter on this endpoint only. Events:
+        - `ready` `{ connectedAt, lastChangeId }`: the stream is live from this time on. `lastChangeId` is the
+          newest change id at that moment (`null` if there is none yet).
+        - `access-log`: an `AccessLog` JSON object. `risk-update`: `{ logId, riskScore }` (latest score). Both
+          carry an SSE `id:` (a change id, decimal string). Change ids grow in the order rows were written, not
+          in occurred order: an offline log uploaded late or a new score for an old log gets a new, higher id.
+          Events are sent in change id order, replayed ones first, each once: the ids on one stream only go up.
+        - `reload` `{ reason: "CURSOR_EXPIRED" | "TOO_MANY_CHANGES" }`: `since` cannot be replayed (older than
+          24 h, or more than 1000 changes). Reload the list with `GET /access-logs`; the stream goes on.
+          A `since` with no newer changes is not expired: nothing is replayed and no `reload` is sent. The newest
+          change is never pruned, so the last id received stays a valid `since`.
+        - `resync` `{ reason: "LISTENER_LOST" | "EVENT_LOAD_FAILED" }`: the backend lost its database listener,
+          or could not read a changed row, so events may have been missed. The stream then closes; reconnect
+          with `since`.
+        - `session-ended` `{ reason: "TOKEN_EXPIRED" | "ACCESS_REVOKED" }`: the token expired, or the admin was
+          disabled, demoted or had access revoked. The token is checked again before every event and at least
+          every 10 s, so no log is sent after that. The stream then closes.
+
+        Dashboard reconnect (EventSource alone would retry with the same, expired URL and get 401):
+        1. On `session-ended`, `resync` or `error`: call `eventSource.close()`.
+        2. Get a fresh access token with `POST /auth/refresh` (the dashboard refresh cookie). If that fails
+           (`ACCESS_REVOKED`, signed out), show the sign-in page instead of reconnecting.
+        3. Open a new EventSource with the new token and `since=<id of the last event received>`; on 503
+           (listener still down) wait `Retry-After` seconds.
+        4. After `ready`, the stream first replays every change after `since` (door logs uploaded late and
+           scores for older logs included), then goes on live. Change ids follow commit order, so a change that
+           commits later always has a higher id. Merge by log `id` (a change committed during the replay can come
+           twice), and place each log by its `occurredAt`. Replayed logs pass the same token check as live ones.
+        5. With no `since` (first load), or after `reload`: open the stream first, then load `GET /access-logs`,
+           and merge both by log `id`.
       parameters:
         - name: access_token
           in: query
@@ -980,6 +1015,10 @@ paths:
         - name: doorId
           in: query
           schema: { type: string, format: uuid }
+        - name: since
+          in: query
+          description: Last change id received (the SSE `id:`). The `Last-Event-ID` header is read the same way.
+          schema: { type: string, pattern: '^[1-9][0-9]{0,17}$' }
       responses:
         '200':
           description: Event stream
@@ -988,6 +1027,8 @@ paths:
               schema: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /access-logs/{logId}:
     parameters:
