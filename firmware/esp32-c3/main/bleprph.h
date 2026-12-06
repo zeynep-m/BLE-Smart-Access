@@ -36,8 +36,8 @@ struct ble_gatt_register_ctxt;
 
 /*
  * Door identifiers (BLE contract SW-T5).
- * TEST VALUES: these will be provisioned into NVS from the backend
- * (POST /doors) in a later step. Do not ship with these constants.
+ * Read from NVS namespace "door" at boot (door_config.c,
+ * provision/door.csv.example). No identifiers or keys are compiled in.
  */
 #include "door_config.h"
 #define DOOR_DEVICE_REF   (door_cfg()->device_ref)

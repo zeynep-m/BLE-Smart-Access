@@ -81,7 +81,8 @@ export function useDoorDiscovery() {
         const currentDiscovery = discoveryController;
         doorController = createDoorConnectionController<Device>({
           pauseDiscovery: () => currentDiscovery.pause(),
-          connect: (deviceId, onConnected) => connectToAccessDevice(currentManager, deviceId, onConnected),
+          connect: (deviceId) => connectToAccessDevice(currentManager, deviceId),
+          discover: (device) => device.discoverAllServicesAndCharacteristics(),
           readStatus: readDeviceStatus,
           readChallenge: readFreshChallenge,
           watchDisconnect: (deviceId, callback) => {

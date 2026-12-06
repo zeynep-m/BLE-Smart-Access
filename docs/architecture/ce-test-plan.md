@@ -6,8 +6,8 @@
 | Replay resistance: 0 successful entries over ≥ 50 replays (in window, after expiry, after rotation, other door) | `services/security/tests/test_door.py::test_replay_suite_zero_successful_replays_in_50_cases` | ✅ simulator · repeat on hardware (CE-T21) |
 | Every door check rejects with its own reason | `test_door.py`, `firmware/esp32-c3/host_test` (61 steps + fetch tag + signed ack; C agrees with Python step by step) | ✅ |
 | Man-in-the-middle on BLE and on the door's Wi-Fi: changed, spliced, delayed, redirected, copied credentials; tampered or replayed revocation lists and log batches | `services/security/tests/test_mitm.py`, [results](ce-mitm-tests.md) | ✅ simulator (incl. forged and replayed log-upload acks, OQ-13 fixed) · unchanged relay near the door bounded only by RSSI and 60 s · repeat on hardware (CE-T21) |
-| Crypto timing on the ESP32-C3 | needs the board | ⏳ CE-T12 |
-| Proximity: ≥ 95 % accepted at the intended distance, ≥ 95 % rejected at 2× | threshold logic tested; calibration needs the board | ⏳ CE-T12 (OQ-9) |
+| Door-side verification < 50 ms (crypto timing on the ESP32-C3) | `esp_timer` around `ce_verify()` on the board, 20 unlocks, [results](ce-door-measurements.md) | ✅ mean 322.8 µs (322–331 µs) at 160 MHz |
+| Proximity: ≥ 95 % accepted at the intended distance, ≥ 95 % rejected at 2× | threshold logic tested; door-side RSSI measured at 0.5/1/2/3 m with a laptop client, [results](ce-door-measurements.md) | ⚠️ 0.5 m vs ≥ 1 m separable, 1 m vs 3 m not; threshold still to be set with a phone at the installed door (OQ-9) |
 | **Policy** | | |
 | Decision and reason code for every request | `services/security/tests/test_policy.py` | ✅ |
 | 60 s credential, door-bound | `test_policy.py`, `test_door.py::test_freshness_window...` | ✅ |
@@ -23,7 +23,7 @@
 | 10,000 records scored < 30 s | `python -m ce_analytics.evaluate` | ✅ (~0.4 s) |
 | No unsupported or fabricated answers | `services/analytics-assistant/tests` | ✅ |
 | Sensitivity: alarm budget, days to notice, training period, ablation (ML task 18) | `python -m ce_analytics.sensitivity`, [results](ce-ml-sensitivity.md) | ✅ synthetic · repeat on real logs |
-| Scores written to the backend (ML task 16) | `tests/test_score_job.py` (fake backend: token, paging, batches, rejected ids, retries) | ✅ against the agreed contract · ⏳ against the real backend (SW-T33) |
+| Scores written to the backend (ML task 16) | `tests/test_score_job.py` (fake backend: token, paging, batches, rejected ids, retries); `services/backend/src/risk/power-cut.e2e.ce.test.js` (real backend, CE service and score_job, backend CI); [manual run](ce-score-job-backend-run.md) | ✅ against the real backend (6 Dec: 4,187 scores stored, 0 rejected) · permanent schedule open |
 | Model on exported, real-format logs (ML task 17) | `python -m ce_analytics.real_logs <export>`, `tests/test_real_logs.py` | ⏳ waiting for the SW export (simulator + backend, labelled) |
 
 ## Run everything (from the repository root)
@@ -31,7 +31,7 @@
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
 python -m pytest services/security/tests                 # 119 unit tests (incl. 17 MitM, credential ID mapping)
-python -m pytest services/analytics-assistant/tests      # 86 tests
+python -m pytest services/analytics-assistant/tests      # 95 tests
 python -m pytest tests/integration/ce_access_flow        # 13 end-to-end tests (incl. validation against contracts/api/openapi.yaml)
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
 python tests/integration/ce_access_flow/demo.py

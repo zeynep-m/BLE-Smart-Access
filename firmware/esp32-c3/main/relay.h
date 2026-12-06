@@ -1,7 +1,18 @@
+/*
+ * Lock relay output (EEE). GPIO10 drives an NPN stage (2N2222A, 1 kOhm base resistor,
+ * 10 kOhm base pull-down) that pulls the low-level-triggered relay module's IN to GND.
+ * GPIO high = relay on. While the chip is in reset or boot the pin floats and the
+ * pull-down keeps the relay off, so the lock stays closed (verified 2026-12-05).
+ */
 #pragma once
 #include <stdint.h>
+#include "esp_err.h"
+
 #define RELAY_GPIO          10
-#define RELAY_ACTIVE_LEVEL  1   /* 1 = relay on when IN is HIGH */
+#define RELAY_ACTIVE_LEVEL  1
+
 void relay_init(void);
-void relay_pulse_ms(uint32_t ms);
-void relay_selftest(void);
+
+/* Non-blocking unlock pulse. The timer and GPIO transitions are synchronized.
+ * Returns ESP_OK after switching on, or an error after attempting to switch off. */
+esp_err_t relay_unlock_async(uint32_t ms);

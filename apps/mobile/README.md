@@ -49,8 +49,10 @@ identifier and is ready, and reads a challenge. The app does not retain that
 challenge; every unlock attempt reads a fresh one. The connection is closed
 on request, when Home loses focus, when the app backgrounds, or when Bluetooth
 becomes unavailable. Errors are displayed, and a failed disconnect can be
-retried. Discovery and connection do not check access rights or authenticate the
-device.
+retried. Cancelling interrupts pending service discovery and reads, and requests
+native disconnection even while connecting. If cleanup cannot be confirmed,
+scanning stays blocked and the user can retry disconnecting. Discovery and
+connection do not check access rights or authenticate the device.
 
 An experimental unlock flow is disabled by default. For an approved iOS
 tabletop test only, set `EXPO_PUBLIC_ENABLE_BENCH_UNLOCK=true` in the local
@@ -74,6 +76,13 @@ test a lock or door. The user confirmed that the device ran the newer PR #87
 commit (`d245ee6`); the negotiated MTU was not recorded. These attempts do not
 validate disconnects, ambiguous outcomes, timer race conditions, or behavior
 across devices.
+
+After integrating the connection cancellation fix, the tester reported that
+the iPhone cancelled a connection and returned to scanning, then connected and
+disconnected successfully. One subsequent authorized unlock reported
+"Device reported unlock"; the observer saw the relay pulse and turn off. The
+solenoid remained disconnected. The firmware version and MTU for this repeat
+were not confirmed.
 
 Access History loads the signed-in user's records from `/me/access-logs`.
 Credential decisions and door events are labeled separately; a credential grant

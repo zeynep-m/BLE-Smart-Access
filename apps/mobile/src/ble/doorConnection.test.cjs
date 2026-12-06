@@ -17,7 +17,8 @@ function fixture(overrides = {}) {
   let disconnected;
   const controller = createDoorConnectionController({
     pauseDiscovery: async () => { calls.push("pause"); return true; },
-    connect: async (id, onConnected) => { calls.push("connect"); onConnected(); return { id }; },
+    connect: async (id) => { calls.push("connect"); return { id }; },
+    discover: async (device) => device,
     readStatus: async (_device, id) => { calls.push(`status:${id}`); return { state: "ready" }; },
     readChallenge: async () => { calls.push("challenge"); return "secret"; },
     watchDisconnect: (_id, callback) => {
@@ -60,10 +61,7 @@ for (const stage of ["status", "busy", "challenge", "discovery"]) {
       ...(stage === "status" ? { readStatus: async () => { throw new Error("invalid status"); } } : {}),
       ...(stage === "busy" ? { readStatus: async () => ({ state: "busy" }) } : {}),
       ...(stage === "challenge" ? { readChallenge: async () => { throw new Error("invalid challenge"); } } : {}),
-      ...(stage === "discovery" ? { connect: async (_id, onConnected) => {
-        onConnected();
-        throw new Error("service discovery failed");
-      } } : {}),
+      ...(stage === "discovery" ? { discover: async () => { throw new Error("service discovery failed"); } } : {}),
       disconnect: async () => cleanup.promise,
     });
     f.controller.connect(door);
@@ -76,33 +74,83 @@ for (const stage of ["status", "busy", "challenge", "discovery"]) {
   });
 }
 
-test("cancellation during connection prevents stale results and disconnects", async () => {
+test("cancellation requests disconnection during a pending connection and handles late success", async () => {
   const pending = deferred();
-  const f = fixture({ connect: async (_id, onConnected) => {
-    await pending.promise;
-    onConnected();
-    return {};
-  } });
+  const f = fixture({ connect: async () => pending.promise });
   f.controller.connect(door);
   await tick();
   const stopping = f.controller.disconnect();
+  await tick();
+  assert.equal(f.latest().status, "disconnecting");
+  assert.deepEqual(f.calls, ["pause", "disconnect"]);
   pending.resolve();
   await stopping;
   assert.equal(f.latest().status, "idle");
-  assert.deepEqual(f.calls, ["pause", "disconnect"]);
+  assert.deepEqual(f.calls, ["pause", "disconnect", "disconnect"]);
   assert.ok(!f.states.some((s) => s.status === "connected"));
 });
 
-test("unexpected disconnect waits for an in-flight read before permitting scanning", async () => {
+test("a connection that never settles reports cleanup failure and disconnects if it connects late", async () => {
+  const pending = deferred();
+  const f = fixture({ connect: async () => pending.promise });
+  f.controller.connect(door);
+  await tick();
+  await f.controller.disconnect();
+  assert.equal(f.latest().status, "cleanup-error");
+  f.controller.connect(door);
+  assert.equal(f.calls.filter((call) => call === "disconnect").length, 1);
+  pending.resolve({});
+  await tick();
+  await tick();
+  assert.equal(f.calls.filter((call) => call === "disconnect").length, 2);
+  await f.controller.disconnect();
+  assert.equal(f.latest().status, "idle");
+});
+
+test("a connection that succeeds after cancellation failed is disconnected", async () => {
+  const pending = deferred();
+  let attempts = 0;
+  const f = fixture({
+    connect: async () => pending.promise,
+    disconnect: async () => { if (++attempts === 1) throw new Error("cancel failed"); },
+  });
+  f.controller.connect(door);
+  await tick();
+  await f.controller.disconnect();
+  assert.equal(f.latest().status, "cleanup-error");
+  pending.resolve({});
+  await tick();
+  await tick();
+  assert.equal(attempts, 2);
+  await f.controller.disconnect();
+  assert.equal(f.latest().status, "idle");
+});
+
+for (const stage of ["discover", "readStatus", "readChallenge"]) {
+  test(`cancellation disconnects even if ${stage} never settles`, async () => {
+    const pending = deferred();
+    const f = fixture({ [stage]: () => pending.promise });
+    f.controller.connect(door);
+    await tick();
+    await f.controller.disconnect();
+    assert.equal(f.latest().status, "idle");
+    assert.ok(f.calls.includes("disconnect"));
+    pending.resolve(stage === "readStatus" ? { state: "ready" } : {});
+    await tick();
+    assert.ok(!f.states.some((s) => s.status === "connected"));
+  });
+}
+
+test("unexpected disconnect cancels an in-flight read before permitting scanning", async () => {
   const pending = deferred();
   const f = fixture({ readStatus: async () => pending.promise });
   f.controller.connect(door);
   await tick();
   f.drop(new Error("lost"));
   assert.equal(f.latest().status, "disconnecting");
-  pending.resolve({ state: "ready" });
   await tick();
   assert.equal(f.latest().status, "error");
+  pending.resolve({ state: "ready" });
   assert.ok(!f.calls.includes("challenge"));
   assert.ok(!f.calls.includes("disconnect"));
   assert.equal(f.calls.filter((call) => call === "unwatch").length, 1);
@@ -138,16 +186,40 @@ test("failed disconnect blocks new connections and can be retried", async () => 
   assert.equal(f.latest().status, "idle");
 });
 
-test("dispose waits for pending operations and disconnects without publishing stale state", async () => {
+test("a stalled disconnect reports an error and does not permit a new connection", async () => {
+  const pending = deferred();
+  let attempts = 0;
+  const f = fixture({ disconnect: async () => { attempts++; await pending.promise; } });
+  f.controller.connect(door);
+  await tick();
+  await f.controller.disconnect();
+  assert.equal(f.latest().status, "cleanup-error");
+  f.controller.connect(door);
+  assert.equal(f.calls.filter((call) => call === "connect").length, 1);
+  pending.resolve();
+  await f.controller.disconnect();
+  assert.equal(attempts, 1);
+  assert.equal(f.latest().status, "idle");
+});
+
+test("dispose disconnects despite a pending read without publishing stale state", async () => {
   const pending = deferred();
   const f = fixture({ readChallenge: async () => pending.promise });
   f.controller.connect(door);
   await tick();
   const stopping = f.controller.dispose();
-  pending.resolve("secret");
   await stopping;
   assert.equal(f.latest().status, "connecting");
   assert.ok(f.calls.includes("disconnect"));
+  pending.resolve("secret");
+});
+
+test("dispose rejects if disconnection fails", async () => {
+  const f = fixture({ disconnect: async () => { throw new Error("disconnect failed"); } });
+  f.controller.connect(door);
+  await tick();
+  await assert.rejects(f.controller.dispose(), /disconnect failed/);
+  assert.equal(f.latest().status, "connected");
 });
 
 for (const interruption of ["disconnect", "device drop", "session", "dispose"]) {

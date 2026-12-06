@@ -188,7 +188,7 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
   );
 }
 
-function ModalDialog({ children, labelId, alert = false, onCancel, onBackdrop }: {
+export function ModalDialog({ children, labelId, alert = false, onCancel, onBackdrop }: {
   children: ReactNode;
   labelId: string;
   alert?: boolean;
