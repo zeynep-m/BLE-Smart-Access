@@ -54,6 +54,17 @@ active dialog and restore it when the dialog closes.
 Door revocation sync is not yet integrated on `main`; disabling a user does not
 guarantee that an offline door immediately receives the change.
 
+## Dashboard overview
+
+The Dashboard page loads a point-in-time summary and the five most recent access
+records. Refresh reloads both; the overview is not a live stream. Today's counts
+use the browser's local calendar day and include both credential decisions and
+door events. The two sources may represent the same attempt and a granted
+decision does not establish that a door unlocked. Recovered events may use
+receipt time when the access time is unknown. Active permissions have active
+status and are within their validity dates; schedules and other access checks
+are not evaluated. Active doors are not necessarily online.
+
 ## Permission management
 
 The Access Permissions page lists non-revoked grants from `/api/v1/permissions`,
