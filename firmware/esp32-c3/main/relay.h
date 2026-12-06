@@ -13,7 +13,6 @@
 
 void relay_init(void);
 
-/* Non-blocking unlock pulse. The off timer is armed first; the relay is switched on
- * only if that succeeded, so it can never stay on. Returns ESP_OK if the relay is on
- * and will switch off after ms, otherwise an error with the relay off. */
+/* Non-blocking unlock pulse. The timer and GPIO transitions are synchronized.
+ * Returns ESP_OK after switching on, or an error after attempting to switch off. */
 esp_err_t relay_unlock_async(uint32_t ms);
