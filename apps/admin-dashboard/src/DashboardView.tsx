@@ -77,7 +77,7 @@ export function DashboardView({ token, onUnauthorized }: {
       </section>
       <section className="dashboard-shortcuts">
         <h3>Shortcuts</h3>
-        <a href="#users">Manage users</a><a href="#permissions">Manage permissions</a><a href="#records">Access records</a>
+        <a href="#users">Manage users</a><a href="#permissions">Manage permissions</a><a href="#records">Access records</a><a href="#assistant">Ask assistant</a>
       </section>
     </main>
   );

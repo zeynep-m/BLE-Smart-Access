@@ -20,7 +20,7 @@ body { margin: 0; min-width: 320px; min-height: 100vh; }
 .login-error { margin-top: 14px; border: 1px solid #7B3D4B; border-radius: 10px; background: #2A1720; color: #F87171; padding: 10px 12px; font-size: 13px; }
 .login-button { width: 100%; margin-top: 18px; }
 .login-button:disabled { cursor: wait; opacity: .7; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button, select { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .6; }
 
@@ -71,7 +71,15 @@ button:disabled { cursor: not-allowed; opacity: .6; }
 .search-field input { width: 100%; }
 .filter-field { display: flex; align-items: center; gap: 8px; color: #9CA3AF; font-size: 13px; }
 input, select { min-height: 44px; border: 1px solid #2A2438; border-radius: 9px; background: #181423; color: #E5E7EB; padding: 0 12px; }
-input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 3px solid #22D3EE; outline-offset: 2px; }
+input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible { outline: 3px solid #22D3EE; outline-offset: 2px; }
+.assistant-form, .assistant-answer { margin-top: 20px; border: 1px solid #2A2438; border-radius: 14px; padding: 20px; background: #181423; }
+.assistant-form label { display: block; margin-bottom: 8px; font-weight: 700; }
+.assistant-form textarea { width: 100%; resize: vertical; border: 1px solid #2A2438; border-radius: 9px; background: #0E0B16; color: #E5E7EB; padding: 12px; }
+.assistant-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; }
+.assistant-actions span { color: #9CA3AF; font-size: 12px; }
+.assistant-answer h3 { margin: 0 0 8px; font-size: 15px; }
+.assistant-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.assistant-answer .table-wrap { margin-top: 16px; }
 .filter-field select { width: 130px; }
 .table-wrap { overflow-x: auto; border: 1px solid #2A2438; border-radius: 14px; background: #181423; }
 table { width: 100%; border-collapse: collapse; }

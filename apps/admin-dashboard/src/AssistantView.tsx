@@ -1,0 +1,82 @@
+import { useEffect, useRef, useState } from "react";
+import { askAssistant, AssistantError, type AssistantAnswer } from "./assistant";
+
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
+export function AssistantView({ token, onUnauthorized }: {
+  token: string;
+  onUnauthorized: (token: string) => void;
+}) {
+  const [question, setQuestion] = useState("");
+  const [result, setResult] = useState<{ question: string; answer: AssistantAnswer } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    request.current?.abort();
+    request.current = null;
+  }, [token]);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (request.current) return;
+    const text = question.trim();
+    if (!text || text.length > 1000) {
+      setError("Enter a question of 1 to 1000 characters.");
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setResult(null);
+    setError("");
+    setLoading(true);
+    try {
+      const answer = await askAssistant(token, text, controller.signal);
+      if (!controller.signal.aborted) setResult({ question: text, answer });
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (failure instanceof AssistantError && failure.status === 401) onUnauthorized(token);
+      else setError(failure instanceof Error ? failure.message : "Could not get an assistant response.");
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+      }
+    }
+  };
+
+  const columns = result ? [...new Set(result.answer.data.flatMap((row) => Object.keys(row)))] : [];
+  return (
+    <main className="content">
+      <section className="page-heading">
+        <div><p className="eyebrow">ACCESS INSIGHTS</p><h2>Assistant</h2></div>
+      </section>
+      <p className="read-only-note">Ask about access records and risk scores. The assistant is read-only and cannot control doors. Each question is independent; it does not remember earlier questions.</p>
+      <p className="read-only-note">Questions may be sent to a configured external model. Avoid including sensitive information. Time windows may be based on the latest recorded event rather than the current time; records can include both credential decisions and door events.</p>
+      <form className="assistant-form" onSubmit={submit}>
+        <label htmlFor="assistant-question">Your question</label>
+        <textarea id="assistant-question" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={1000} rows={4} placeholder="How many accesses were denied in the last 24 hours?" disabled={loading} />
+        <div className="assistant-actions"><span>{question.length}/1000</span><button className="primary-button" type="submit" disabled={loading}>{loading ? "Asking…" : "Ask assistant"}</button></div>
+      </form>
+      {loading && <p role="status">Waiting for the assistant…</p>}
+      {error && <div className="login-error" role="alert">{error}</div>}
+      {result && <section className="assistant-answer" aria-label="Assistant response">
+        <h3>Question</h3><p className="assistant-text">{result.question}</p>
+        <h3>Answer</h3><p className="assistant-text">{result.answer.answer}</p>
+        {result.answer.grounded === false && <p className="login-error" role="alert">The assistant could not ground this answer in the function results. Do not rely on it without checking the records.</p>}
+        {result.answer.grounded === undefined && <p className="read-only-note">The assistant did not provide a grounding status.</p>}
+        {result.answer.functionsUsed.length > 0 && <p className="read-only-note">Functions used: {result.answer.functionsUsed.join(", ")}</p>}
+        {result.answer.data.length > 0 && columns.length > 0 && <div className="table-wrap">
+          <table><thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}</tr></thead>
+            <tbody>{result.answer.data.map((row, index) => <tr key={index}>{columns.map((column) => <td key={column}>{formatValue(row[column])}</td>)}</tr>)}</tbody>
+          </table>
+        </div>}
+      </section>}
+    </main>
+  );
+}
