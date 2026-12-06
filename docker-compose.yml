@@ -27,6 +27,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-
+  score-job:
+    build: ./services/analytics-assistant
+    restart: unless-stopped
+    profiles: ["analytics"]
+    env_file:
+      - .env
+    environment:
+      CE_BACKEND_URL: ${CE_BACKEND_URL:-http://backend:3000}
+      CE_SCORE_STATE: /state/score_state.json
+    command: ["sh", "-c", "while true; do python -m ce_analytics.score_job; sleep 900; done"]
+    volumes:
+      - score-state:/state
 volumes:
   postgres-data:
+  score-state:
+  
