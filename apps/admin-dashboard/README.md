@@ -54,6 +54,24 @@ active dialog and restore it when the dialog closes.
 Door revocation sync is not yet integrated on `main`; disabling a user does not
 guarantee that an offline door immediately receives the change.
 
-Permissions, access records, role preview, and their actions remain demo data
+## Access records
+
+The Access Records page reads `/api/v1/access-logs` using the signed-in
+administrator's token. Filters use user and door UUIDs, a local calendar date,
+and result; records are paginated and read-only. Date filters use the backend's
+recorded time, which can be the receipt time for a recovered door event. Entries whose access time is
+unknown are labelled with their receipt time rather than presented as exact.
+Live access-log and risk changes trigger a reload of the current page. The
+stream is opened before the list is loaded; after a disconnect it reconnects
+with the current token and reloads the page to recover missed changes. While
+disconnected, the page warns that records may be out of date. The stream
+closes when leaving the page or signing out. As with the rest of the dashboard,
+session expiry requires signing in again; there is no token refresh.
+
+The stream endpoint accepts the access token in its query string because
+EventSource cannot set an authorization header. Configure proxies and access
+logs not to record query strings for this endpoint, and use HTTPS.
+
+Permissions, role preview, and their actions remain demo data
 and are not connected to the backend. The preview selector is not an
 authorization control; the backend enforces administrator access.
