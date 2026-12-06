@@ -61,6 +61,22 @@ Implemented and tested on the board (details in "Results on hardware" below):
 
 Not implemented yet: Wi-Fi sync (log upload, signed revocation list and door settings), RSSI calibration (threshold is -100 until OQ-9), real door keys with NVS encryption (EEE-T13).
 
+Log records for verified credentials are marked pending before actuation and
+finalized after the relay attempt. A relay error is marked separately and
+does not prove the relay stayed off; a pending record after a power cut has an
+unknown outcome. Future log upload must preserve these distinctions and must
+not report either as a confirmed granted unlock. An unreadable log partition is
+not erased automatically: unlocks
+remain refused until the records are recovered or the storage is deliberately
+reset. Records created by older firmware do not contain actuation outcome flags
+and cannot be retroactively classified reliably. The outcome mapping needs
+agreement before log upload is implemented.
+
+The relay timer and GPIO transitions are synchronized, and a GPIO error disables
+further relay requests until restart. This is not a hardware safety cutoff:
+the timer task or GPIO can still fail, so independent hardware protection and
+bench validation are required.
+
 ## Lock driver (hardware)
 
 The relay module (HW-307, JQC-3F-05VDC-C, powered from 5 V) is low-level triggered: IN at 0 V and at 3.3 V both energise it, only a floating IN releases it, so a 3.3 V GPIO cannot drive it directly. It is driven through an NPN stage:

@@ -6,12 +6,18 @@ CFLAGS  ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -O2
 CORE    := ../components/ce_verify
 SRC     := $(CORE)/ce_verify.c $(CORE)/ce_hmac_platform.c main.c
 
-.PHONY: test clean
-test: ce_host_test
+.PHONY: test safety-test clean
+test: ce_host_test safety-test
 	./ce_host_test
+
+safety-test: firmware_safety_test
+	./firmware_safety_test
+
+firmware_safety_test: firmware_safety_test.c ../main/relay.c ../main/access_log.c
+	$(CC) $(CFLAGS) -Wno-unused-parameter -Istubs -I../main -I$(CORE) $^ -o $@ -pthread
 
 ce_host_test: $(SRC) $(CORE)/ce_verify.h test_vectors.h
 	$(CC) $(CFLAGS) -I$(CORE) $(SRC) -o $@ -lcrypto
 
 clean:
-	rm -f ce_host_test
+	rm -f ce_host_test firmware_safety_test

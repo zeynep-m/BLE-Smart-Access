@@ -68,15 +68,6 @@ open_records(void)
 {
     esp_err_t err = nvs_flash_init_partition(LOG_PARTITION);
 
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        /* Only the log partition is erased, never the door key. seq is kept (it lives in
-         * the default partition), so the backend never sees a reused seq. */
-        ESP_LOGW(TAG, "log partition unusable (%s): erasing it", esp_err_to_name(err));
-        err = nvs_flash_erase_partition(LOG_PARTITION);
-        if (err == ESP_OK) {
-            err = nvs_flash_init_partition(LOG_PARTITION);
-        }
-    }
     if (err == ESP_OK) {
         err = nvs_open_from_partition(LOG_PARTITION, LOG_NAMESPACE, NVS_READWRITE, &s_rec);
     }
@@ -149,7 +140,7 @@ access_log_init(void)
 }
 
 esp_err_t
-access_log_append(ce_reason_t reason, const ce_ids_t *ids, int8_t rssi, bool rssi_valid)
+access_log_append(ce_reason_t reason, const ce_ids_t *ids, int8_t rssi, bool rssi_valid, uint32_t *seq_out)
 {
     access_log_rec_t rec;
     char key[12];
@@ -163,6 +154,9 @@ access_log_append(ce_reason_t reason, const ce_ids_t *ids, int8_t rssi, bool rss
     rec.boot_id = s_boot_id;
     rec.uptime_ms = (uint64_t)(esp_timer_get_time() / 1000);
     rec.reason = (uint8_t)reason;
+    if (reason == CE_OK) {
+        rec.flags |= ACCESS_LOG_FLAG_ACTUATION_PENDING;
+    }
     if (rssi_valid) {
         rec.rssi = rssi;
         rec.flags |= ACCESS_LOG_FLAG_RSSI;
@@ -212,11 +206,40 @@ access_log_append(ce_reason_t reason, const ce_ids_t *ids, int8_t rssi, bool rss
 out:
     xSemaphoreGive(s_lock);
     if (err == ESP_OK) {
+        if (seq_out != NULL) *seq_out = rec.seq;
         ESP_LOGI(TAG, "seq=%" PRIu32 " written (stored=%" PRIu32 " dropped=%" PRIu32 ")",
                  rec.seq, s_next - s_first, s_dropped);
     } else {
         ESP_LOGE(TAG, "write failed: %s", esp_err_to_name(err));
     }
+    return err;
+}
+
+esp_err_t
+access_log_finish_grant(uint32_t seq, bool actuated)
+{
+    access_log_rec_t rec;
+    size_t len = sizeof rec;
+    char key[12];
+    esp_err_t err;
+
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    slot_key(seq, key);
+    err = nvs_get_blob(s_rec, key, &rec, &len);
+    if (err == ESP_OK && (len != sizeof rec || rec.version != ACCESS_LOG_REC_VERSION ||
+                          rec.seq != seq || rec.reason != CE_OK ||
+                          !(rec.flags & ACCESS_LOG_FLAG_ACTUATION_PENDING))) {
+        err = ESP_ERR_INVALID_STATE;
+    }
+    if (err == ESP_OK) {
+        rec.flags &= (uint8_t)~ACCESS_LOG_FLAG_ACTUATION_PENDING;
+        if (!actuated) rec.flags |= ACCESS_LOG_FLAG_ACTUATION_FAILED;
+        err = nvs_set_blob(s_rec, key, &rec, sizeof rec);
+    }
+    if (err == ESP_OK) err = nvs_commit(s_rec);
+    xSemaphoreGive(s_lock);
+    if (err != ESP_OK) ESP_LOGE(TAG, "actuation outcome write failed: %s", esp_err_to_name(err));
     return err;
 }
 

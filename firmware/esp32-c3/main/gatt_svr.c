@@ -166,7 +166,7 @@ static void
 reject_early(uint16_t conn_handle, const char *request_id, ce_reason_t r, int8_t rssi, bool rssi_ok,
              const char *result, const char *reason)
 {
-    if (access_log_append(r, NULL, rssi, rssi_ok) != ESP_OK) {
+    if (access_log_append(r, NULL, rssi, rssi_ok, NULL) != ESP_OK) {
         ESP_LOGW(TAG, "access log write failed (request already rejected)");
     }
     send_result(conn_handle, request_id, result, reason);
@@ -180,6 +180,7 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
     ce_ids_t ids = {0};
     ce_reason_t r;
     int8_t rssi = 0;
+    uint32_t log_seq = 0;
 
     ESP_LOGI(TAG, "unlock_request received: %u bytes", (unsigned)len); /* length only */
     if (len == 0 || len > REQ_MAX_LEN) {
@@ -223,17 +224,21 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
              (int)r, rssi, ids.authentic ? ids.user_ble_id : 0, ids.offline);
     /* The record is in flash before the door answers (offline-sync contract). A grant
      * that cannot be logged is refused: no unlock without an audit record. */
-    if (access_log_append(r, &ids, rssi, true) != ESP_OK && r == CE_OK) {
+    if (access_log_append(r, &ids, rssi, true, &log_seq) != ESP_OK && r == CE_OK) {
         ESP_LOGE(TAG, "access log write failed: unlock refused");
         send_result(conn_handle, s_ureq.request_id, "error", "internal_error");
         goto done;
     }
     /* Drive the lock before answering, so the answer reports what actually happened:
      * the relay is switched on only if its off timer is running. */
-    if (r == CE_OK && relay_unlock_async(UNLOCK_PULSE_MS) != ESP_OK) {
-        ESP_LOGE(TAG, "relay could not be pulsed safely: reporting error");
-        send_result(conn_handle, s_ureq.request_id, "error", "internal_error");
-        goto done;
+    if (r == CE_OK) {
+        bool actuated = relay_unlock_async(UNLOCK_PULSE_MS) == ESP_OK;
+        esp_err_t log_result = access_log_finish_grant(log_seq, actuated);
+        if (!actuated || log_result != ESP_OK) {
+            ESP_LOGE(TAG, "relay or actuation log failed: reporting error");
+            send_result(conn_handle, s_ureq.request_id, "error", "internal_error");
+            goto done;
+        }
     }
     map_reason(r, &result, &reason);
     send_result(conn_handle, s_ureq.request_id, result, reason);
