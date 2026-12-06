@@ -4,9 +4,9 @@ The report (Section 3.2) has the risk component read events through the
 backend REST API, never from PostgreSQL directly. The backend's route is
 `GET /api/v1/access-logs` (contracts/api/openapi.yaml, `AccessLog`); this
 module converts those objects into the internal analytics frame, one row per
-door event:
+log entry:
 
-    event_id   str                  AccessLog.id (`dec-<n>` issuance decision, `door-<bleId>-<seq>` door event)
+    event_id   str                  AccessLog.id, opaque (`evt-<uuid>` door event, `dec-<n>` issuance decision)
     time       datetime (UTC)       AccessLog.occurredAt, or receivedAt when the door could not tell (null)
     user_id    str | None           AccessLog.userId
     door_id    str | None           AccessLog.doorId
@@ -73,6 +73,26 @@ def from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame:
     df["time"] = pd.to_datetime(df["time"], utc=True, format="ISO8601")
     df["rssi"] = pd.to_numeric(df["rssi"], errors="coerce")
     return df.reset_index(drop=True)
+
+
+def one_row_per_attempt(df: pd.DataFrame) -> pd.DataFrame:
+    """The frame the risk model learns from: one row per access attempt.
+
+    With SW-T13 (PR #61) `GET /access-logs` lists credential decisions (`source: issuance`) next
+    to door events (`source: device`). A granted decision is followed by the door's own event for
+    the same attempt, so the model would count that attempt twice; a denied one never reaches the
+    door. Keep the door events and the denied decisions, as in the synthetic logs the model was
+    tuned on. The assistant still sees every row.
+
+    A decision's rssi is what the phone measured (client_rssi), a door event's what the door measured;
+    the two scales may differ, so decisions keep no rssi and the model uses its default for them
+    (review of PR #81)."""
+    if df.empty or "source" not in df.columns:
+        return df
+    issuance = df["source"] == "issuance"
+    out = df[~(issuance & (df["event"] == "GRANTED"))].copy()
+    out.loc[out["source"] == "issuance", "rssi"] = float("nan")
+    return out.reset_index(drop=True)
 
 
 RISK_COLUMNS = ["event_id", "risk", "flagged", "risk_label"]

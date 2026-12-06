@@ -16,7 +16,9 @@ Reading a window instead of "since the last run" also catches door records that 
 that was offline uploads its queue when it reconnects). The score is advisory only.
 
 Configuration: CE_BACKEND_URL, CE_CLIENT_ID (default ce-risk), CE_CLIENT_SECRET or CE_BACKEND_TOKEN,
-CE_SCORE_STATE (default data/score_state.json).
+CE_SCORE_STATE (default data/score_state.json). Alarm shares (team decision, 5 Dec): CE_ALARM_SHARE, the
+share of events flagged (default 0.05, about 7 alerts a day at 200 events), and CE_DOOR_ALARM_SHARE, a JSON
+object of door id -> share for sensitive doors, e.g. {"<server-room door id>": 0.08}.
 """
 from __future__ import annotations
 
@@ -30,8 +32,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from .model import MODEL_VERSION, RiskModel
-from .sources import RestSource
+from .model import MODEL_VERSION, RiskModel, check_alarm_share
+from .sources import RestSource, one_row_per_attempt
 
 log = logging.getLogger(__name__)
 
@@ -85,8 +87,18 @@ def _rejected_ids(response) -> list[str]:
     return []
 
 
+def alarm_settings(env=os.environ) -> tuple[float, dict[str, float]]:
+    """(alarm share, door id -> share) from CE_ALARM_SHARE and CE_DOOR_ALARM_SHARE; bad values stop the job."""
+    share = check_alarm_share(env.get("CE_ALARM_SHARE") or 0.05)
+    doors = json.loads(env.get("CE_DOOR_ALARM_SHARE") or "{}")
+    if not isinstance(doors, dict):
+        raise ValueError("CE_DOOR_ALARM_SHARE must be a JSON object of door id -> share")
+    return share, {str(k): check_alarm_share(v) for k, v in doors.items()}
+
+
 def run(source: RestSource, state_path: Path = DEFAULT_STATE, *, dry_run: bool = False,
-        now: pd.Timestamp | None = None, history_days: int = HISTORY_DAYS) -> RunResult:
+        now: pd.Timestamp | None = None, history_days: int = HISTORY_DAYS,
+        alarm_share: float = 0.05, door_alarm_share: dict[str, float] | None = None) -> RunResult:
     now = (now or pd.Timestamp.now("UTC")).floor("s")
     result = RunResult()
     state = load_state(state_path)
@@ -99,6 +111,8 @@ def run(source: RestSource, state_path: Path = DEFAULT_STATE, *, dry_run: bool =
     # answers 400 to a batch with the same (logId, modelVersion) twice, and the job
     # would then fail on the same batch every run, so keep one row per log id.
     window = window.drop_duplicates("event_id", keep="last").reset_index(drop=True)
+    # A granted credential decision and the door event it led to are one attempt (PR #61).
+    window = one_row_per_attempt(window)
     result.window_events = len(window)
     if len(window) < MIN_EVENTS:
         result.skipped_reason = f"only {len(window)} events in the last {history_days} days (need {MIN_EVENTS})"
@@ -110,8 +124,8 @@ def run(source: RestSource, state_path: Path = DEFAULT_STATE, *, dry_run: bool =
     if new.empty:
         return result
 
-    model = RiskModel().fit(window)
-    scored = model.score(new, history=window)
+    model = RiskModel(contamination=alarm_share).fit(window)
+    scored = model.score(new, history=window, door_alarm_share=door_alarm_share)
     result.flagged = int(scored.flagged.sum())
     result.scores = to_risk_scores(scored, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
     if dry_run:
@@ -152,7 +166,8 @@ def main() -> int:
                         client_id=os.environ.get("CE_CLIENT_ID", "ce-risk"),
                         client_secret=os.environ.get("CE_CLIENT_SECRET", ""))
     t0 = time.perf_counter()
-    r = run(source, a.state, dry_run=a.dry_run)
+    share, door_share = alarm_settings()
+    r = run(source, a.state, dry_run=a.dry_run, alarm_share=share, door_alarm_share=door_share)
     if a.out:
         a.out.write_text(json.dumps(r.scores, indent=1), encoding="utf-8")
     if r.skipped_reason:

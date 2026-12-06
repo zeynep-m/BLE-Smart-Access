@@ -20,7 +20,7 @@ def test_synthetic_logs_survive_the_trip_through_the_backend_format():
     assert len(back) == len(LOGS)
     assert (back["event"].to_numpy() == LOGS["event"].to_numpy()).all()
     assert back["user_id"].isna().sum() == LOGS["user_id"].isna().sum()
-    assert ROWS[0]["id"].startswith("door-") and ROWS[0]["decision"] in {"GRANTED", "DENIED"}
+    assert ROWS[0]["id"].startswith("evt-") and len({r["id"] for r in ROWS}) == len(ROWS) and ROWS[0]["decision"] in {"GRANTED", "DENIED"}
 
 
 def test_json_page_and_csv_load_the_same(tmp_path):
@@ -59,3 +59,13 @@ def test_evaluation_reports_metrics_with_labels_and_a_list_without():
     e2 = evaluate(unlabelled)
     assert "detection" not in e2 and len(e2["most_unusual"]) == 15
     assert e2["most_unusual"][0]["risk"] >= e2["most_unusual"][-1]["risk"]
+
+
+def test_granted_credential_decisions_are_left_out_of_the_evaluation():
+    """After PR #61 an export holds a credential decision (source issuance) before each door event.
+    The granted ones are left out, so the evaluation sees one row per attempt."""
+    granted = [r for r in ROWS if r["decision"] == "GRANTED"][:30]
+    rows = ROWS + [{**r, "id": f"dec-{i}", "source": "issuance", "seq": None} for i, r in enumerate(granted)]
+    assert any("30 granted credential decisions" in n for n in check(rows)["notes"])
+    with_dec, without = evaluate(rows), evaluate(ROWS)
+    assert with_dec["train_events"] + with_dec["test_events"] == without["train_events"] + without["test_events"]
