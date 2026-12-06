@@ -11,8 +11,6 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
-#include "esp_random.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "host/ble_hs.h"
@@ -23,6 +21,7 @@
 #include "ce_verify.h"
 #include "relay.h"
 #include "access_log.h"
+#include "challenge.h"
 #include "unlock_req.h"
 #include "sdkconfig.h"
 
@@ -39,7 +38,6 @@ static const ble_uuid128_t door_challenge_uuid = DOOR_UUID(0x05); /* Read */
 static uint16_t s_req_handle, s_resp_handle, s_status_handle, s_challenge_handle;
 
 /* Door policy until the signed revocation list (Wi-Fi sync) delivers config. */
-#define CHALLENGE_PERIOD_US (20LL * 1000 * 1000)
 #define RSSI_THRESHOLD_DBM  (-100)               /* permissive until EEE calibrates (OQ-9) */
 #if CONFIG_DOOR_DEV_ALLOW_UNSYNCED
 #define OFFLINE_DENY        0   /* TEST ONLY: unlock before any revocation sync, flagged offline */
@@ -51,18 +49,7 @@ static uint16_t s_req_handle, s_resp_handle, s_status_handle, s_challenge_handle
 
 static ce_door_t s_door;
 static SemaphoreHandle_t s_door_lock;            /* ce_door_t is not thread-safe */
-static esp_timer_handle_t s_challenge_timer;
-
-static void
-rotate_challenge(void *arg)
-{
-    uint8_t fresh[CE_CHALLENGE_LEN];
-
-    esp_fill_random(fresh, sizeof fresh);        /* true random once BLE (RF) runs */
-    xSemaphoreTake(s_door_lock, portMAX_DELAY);
-    ce_rotate_challenge(&s_door, fresh);
-    xSemaphoreGive(s_door_lock);
-}
+static challenge_schedule_t s_challenge_schedule;
 
 /* ---------- base64url (no padding) ---------- */
 
@@ -217,6 +204,7 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
     }
 
     xSemaphoreTake(s_door_lock, portMAX_DELAY);
+    challenge_refresh(&s_challenge_schedule, &s_door);
     r = ce_verify(&s_door, s_ureq.cred, sizeof s_ureq.cred, rssi, CE_SYNC_NEVER, &ids);
     xSemaphoreGive(s_door_lock);
 
@@ -266,6 +254,7 @@ door_access(uint16_t conn_handle, uint16_t attr_handle,
             const uint8_t *cur;
 
             xSemaphoreTake(s_door_lock, portMAX_DELAY);
+            challenge_refresh(&s_challenge_schedule, &s_door);
             cur = ce_current_challenge(&s_door);
             if (cur != NULL) {
                 memcpy(ch, cur, CE_CHALLENGE_LEN);
@@ -328,10 +317,6 @@ gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg)
 int
 gatt_svr_init(void)
 {
-    const esp_timer_create_args_t timer_args = {
-        .callback = rotate_challenge,
-        .name = "challenge",
-    };
     int rc;
 
     ble_svc_gap_init();
@@ -354,10 +339,6 @@ gatt_svr_init(void)
     ESP_LOGI(TAG, "no revocation sync yet: unlocks refused until a signed list is applied");
 #endif
 
-    rotate_challenge(NULL); /* first challenge now, then every 20 s (ring of 3) */
-    rc = esp_timer_create(&timer_args, &s_challenge_timer);
-    if (rc == 0) {
-        rc = esp_timer_start_periodic(s_challenge_timer, CHALLENGE_PERIOD_US);
-    }
-    return rc;
+    challenge_init(&s_challenge_schedule, &s_door);
+    return 0;
 }

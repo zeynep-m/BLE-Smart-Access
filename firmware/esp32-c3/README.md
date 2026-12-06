@@ -52,7 +52,7 @@ idf.py build
 Implemented and tested on the board (details in "Results on hardware" below):
 
 - BLE contract SW-T5: GATT service with request, response, status and challenge characteristics; advertisement with the door bleId in the manufacturer data (29/31 bytes), name in the scan response
-- Challenge: 16 random bytes, rotated every 20 s via `ce_rotate_challenge` (ring of 3), base64url
+- Challenge: 16 random bytes, a 20 s rotation schedule (ring of 3), base64url
 - Request validation against the contract (`main/unlock_req.c`, cJSON): version, type, request_id UUID, device_ref and door_ble_id (u32, must match this door), credential (107 base64url characters, 80 bytes, door id equal to the request's door_ble_id); whitespace and additive fields are accepted; reused request_id -> `replayed_request`
 - Credential verification with `ce_verify`; RSSI must be measurable (an unreadable RSSI is refused)
 - Access log (EEE-T10): every decision is written to flash before the answer; seq persisted and never reused; an NVS read error stops the log and refuses unlocks
@@ -79,6 +79,14 @@ timer switches the relay off and disables further requests until restart.
 A GPIO error also disables further requests. This is not a hardware safety
 cutoff: the timer task or GPIO can still fail, so independent hardware
 protection and bench validation are required.
+
+Challenge rotation is advanced under the door mutex when a challenge is read
+or a credential is verified, rather than from an ESP timer callback. Missed
+20-second periods are applied before either operation, invalidating the
+entire old ring after three or more periods. This avoids blocking the timer
+task that also dispatches the relay-off callback.
+This rotation change has only been host-tested; an ESP-IDF build and board
+test are still required.
 
 ## Lock driver (hardware)
 

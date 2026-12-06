@@ -7,10 +7,12 @@
 #include <string.h>
 #include "esp_timer.h"
 #include "driver/gpio.h"
+#include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "access_log.h"
+#include "challenge.h"
 #include "relay.h"
 
 typedef struct { int handle; char key[16]; unsigned char value[128]; size_t len; bool used; } entry_t;
@@ -26,8 +28,14 @@ static atomic_bool timer_armed;
 static uint64_t timer_expiry;
 static bool callback_completed_during_start;
 static _Thread_local bool in_callback;
+static SemaphoreHandle_t challenge_lock;
+static challenge_schedule_t challenge_schedule;
+static ce_door_t challenge_door;
+static atomic_bool challenge_waiting, challenge_done;
+static uint8_t random_value;
 
 const char *esp_err_to_name(esp_err_t err) { (void)err; return "test"; }
+void esp_fill_random(void *buf, size_t len) { memset(buf, ++random_value, len); }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {
     pthread_mutex_t *mutex = malloc(sizeof *mutex);
     assert(mutex && pthread_mutex_init(mutex, NULL) == 0);
@@ -50,6 +58,15 @@ static void *expire(void *unused) {
     in_callback = true;
     timer_callback(NULL);
     atomic_store(&callback_done, true);
+    return NULL;
+}
+static void *refresh_challenge(void *unused) {
+    (void)unused;
+    atomic_store(&challenge_waiting, true);
+    xSemaphoreTake(challenge_lock, portMAX_DELAY);
+    challenge_refresh(&challenge_schedule, &challenge_door);
+    xSemaphoreGive(challenge_lock);
+    atomic_store(&challenge_done, true);
     return NULL;
 }
 esp_err_t esp_timer_start_once(esp_timer_handle_t timer, uint64_t timeout) {
@@ -168,6 +185,25 @@ int main(void) {
     assert(!(record.flags & (ACCESS_LOG_FLAG_ACTUATION_PENDING | ACCESS_LOG_FLAG_ACTUATION_FAILED)));
 
     relay_init();
+    const uint8_t key[CE_KEY_LEN] = {0};
+    ce_door_init(&challenge_door, 1, key, -100, 0, 0);
+    challenge_init(&challenge_schedule, &challenge_door);
+    challenge_lock = xSemaphoreCreateMutex();
+    assert(challenge_lock);
+    xSemaphoreTake(challenge_lock, portMAX_DELAY);
+    clock_us += 20000000;
+    assert(relay_unlock_async(3000) == ESP_OK && gpio_level == 1);
+    clock_us += 3000000;
+    pthread_t challenge_thread;
+    assert(pthread_create(&challenge_thread, NULL, refresh_challenge, NULL) == 0);
+    while (!atomic_load(&challenge_waiting)) {}
+    atomic_store(&timer_armed, false);
+    timer_callback(NULL);
+    assert(gpio_level == 0 && !atomic_load(&challenge_done));
+    xSemaphoreGive(challenge_lock);
+    assert(pthread_join(challenge_thread, NULL) == 0);
+    assert(atomic_load(&challenge_done) && random_value == 2);
+
     start_fails = true;
     assert(relay_unlock_async(3000) != ESP_OK && gpio_level == 0);
     start_fails = false;

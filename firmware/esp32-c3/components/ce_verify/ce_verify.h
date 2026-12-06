@@ -83,9 +83,10 @@ void ce_door_init(ce_door_t *d, uint32_t door_ble_id, const uint8_t key[CE_KEY_L
  * rssiThreshold, offlineMode "disabled" = offline_deny 1). Same threading rule as ce_set_revoked(). */
 void ce_set_config(ce_door_t *d, int rssi_threshold_dbm, uint8_t offline_deny);
 
-/* Call at boot and then once per period from a timer, with fresh bytes from
- * the hardware RNG (esp_fill_random). Overwrites the oldest challenge and
- * forgets the nonces seen against it. Nothing here needs to survive a reboot. */
+/* Call at boot and advance the ring for elapsed periods before challenge access
+ * or verification, using fresh bytes from the hardware RNG (esp_fill_random).
+ * Overwrites the oldest challenge and forgets the nonces seen against it.
+ * Nothing here needs to survive a reboot. */
 void ce_rotate_challenge(ce_door_t *d, const uint8_t fresh[CE_CHALLENGE_LEN]);
 
 /* The challenge the door exposes through the challenge characteristic (Read,
