@@ -59,7 +59,7 @@ Implemented and tested on the board (details in "Results on hardware" below):
 - Lock relay on GPIO10: the off timer is armed before the relay is switched on; if that fails the answer is `error` / `internal_error` and the relay stays off
 - Door identity and key from NVS (EEE-T9)
 
-Not implemented yet: Wi-Fi sync (log upload, signed revocation list and door settings), RSSI calibration (threshold is -100 until OQ-9), real door keys with NVS encryption (EEE-T13), solenoid tests.
+Not implemented yet: Wi-Fi sync (log upload, signed revocation list and door settings), RSSI calibration (threshold is -100 until OQ-9), real door keys with NVS encryption (EEE-T13).
 
 ## Lock driver (hardware)
 
@@ -76,6 +76,19 @@ relay VCC -- 5V, relay GND -- GND
 ```
 
 GPIO10 high = relay on. During reset and boot the pin floats and the 10 kOhm pull-down keeps the relay off.
+
+The 12 V lock circuit is isolated from the ESP32 (no common ground):
+
+```
+adapter +12V ---- relay COM
+relay NO ---------+---- solenoid +
+                  |
+              1N4007 (cathode to solenoid +)
+                  |
+adapter GND ------+---- solenoid -
+```
+
+The solenoid lock is power-to-open: without power the bolt stays out (fail-secure).
 
 ## Provisioning (door identity and key)
 
@@ -135,4 +148,19 @@ The MTU of 256 is the NimBLE preferred MTU on the device side. To be repeated wi
 
 With the NPN driver above, the relay stays released while idle and is on for 3 s per granted unlock. Boot safety (relay must not switch): USB power-up, RST short press, RST held 5 s, BOOT+RST download mode, and flashing: all passed.
 
-Not yet tested: solenoid load, real door key / NVS encryption (EEE-T13), phone app end-to-end latency, RSSI calibration, Wi-Fi sync.
+### 2026-12-06: solenoid lock
+
+12 V cabinet solenoid lock on the relay contacts, 12 V 1 A adapter (12.3-12.4 V measured unloaded), 1N4007 across the solenoid, board on USB.
+
+| Test | Result |
+|---|---|
+| Adapter on, relay idle | lock did not move |
+| Valid credential (x2) | bolt retracted for 3 s, then locked again |
+| ESP32 reset while the solenoid fires | none |
+| ESP32 USB unplugged with 12 V on | stayed locked |
+| ESP32 boot (USB plugged back in) | stayed locked |
+| RST pressed | stayed locked |
+| 12 V adapter unplugged | stayed locked |
+| Solenoid current while open | about 0.9 A |
+
+Not yet tested: real door key / NVS encryption (EEE-T13), phone app end-to-end latency, RSSI calibration, Wi-Fi sync.
