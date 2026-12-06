@@ -1,7 +1,7 @@
 """Fill an empty backend database with synthetic door events, to run score_job against the real backend.
 
-    python scripts/seed_backend_db.py --days 21 --out seed.sql --labels labels.csv
-    psql -h localhost -U postgres -d <db> -v ON_ERROR_STOP=1 -f seed.sql
+    python scripts/seed_backend_db.py --days 21 --out data/seed.sql --labels data/labels.csv
+    psql -h localhost -U postgres -d <db> -v ON_ERROR_STOP=1 -f data/seed.sql
 
 The database must have every migration of services/backend/migrations applied and hold no users, doors or
 events yet. The events come from ce_analytics.generate_logs, moved so the last one is an hour ago (inside

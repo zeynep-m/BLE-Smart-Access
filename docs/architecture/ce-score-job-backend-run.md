@@ -14,12 +14,13 @@ for f in $(ls services/backend/migrations/*.sql | sort); do
 
 # 2. Three weeks of synthetic door events (95 users, 6 doors, labelled anomalies)
 cd services/analytics-assistant
-python scripts/seed_backend_db.py --out seed.sql --labels labels.csv
-psql -h localhost -U postgres -d ble_staging -v ON_ERROR_STOP=1 -f seed.sql
+mkdir -p data      # data/ is gitignored, so the seed files are never committed
+python scripts/seed_backend_db.py --out data/seed.sql --labels data/labels.csv
+psql -h localhost -U postgres -d ble_staging -v ON_ERROR_STOP=1 -f data/seed.sql
 
 # 3. CE security service (development keys) and the backend
 (cd ../security && CE_DEV_MODE=1 python -m uvicorn ce_security.api.app:app --port 8100 &)
-cd ../backend && npm install
+cd ../backend && npm ci
 export POSTGRES_HOST=localhost POSTGRES_DB=ble_staging POSTGRES_USER=postgres POSTGRES_PASSWORD=postgres
 export CE_SECURITY_URL=http://localhost:8100 CE_INTERNAL_TOKEN=dev-internal-token
 node src/auth/set-service-secret.js ce-risk     # prints the secret once
@@ -28,6 +29,7 @@ node src/server.js &
 # 4. score_job: a dry run first, then the real run
 cd ../analytics-assistant
 export CE_BACKEND_URL=http://localhost:3000 CE_CLIENT_SECRET=<secret from step 3>
+rm -f data/score_state.json   # after a reseed; otherwise score_job reports "0 new" (or set CE_SCORE_STATE)
 python -m ce_analytics.score_job --dry-run
 python -m ce_analytics.score_job
 ```
@@ -42,7 +44,7 @@ python -m ce_analytics.score_job
 | `--dry-run` | 4,187 events scored in 1.5–2 s, nothing sent |
 | Real run | 4,187 scores stored, 0 rejected, 210 flagged, model `iforest-3`, written by client `ce-risk` |
 | Second run | 0 new events, nothing sent |
-| Read back (`GET /access-logs`, `riskScore`) | 98 of 99 labelled anomalies flagged, 2.8 % of normal events flagged |
+| Read back (`GET /access-logs`, `riskScore`) | about 98–99 of 99 labelled anomalies flagged, about 2.7–2.8 % of normal events flagged (the seed is shifted to "now", so the hours move between runs; a second run on a clean machine gave 99 of 99 and 2.7 %) |
 
 The read-back figures are in-sample (the model learns from the same three weeks it scores) and the data is synthetic, so they show that the chain works end to end, not a detection rate; the held-out results in [ce-ml-sensitivity.md](ce-ml-sensitivity.md) remain the reference. At the same point all 220 backend tests (PostgreSQL 16, real CE service, DoorSimulator, real score_job) passed.
 
@@ -53,7 +55,7 @@ import pandas as pd
 from ce_analytics.sources import RestSource
 src = RestSource("http://localhost:3000", client_id="ce-risk", client_secret="<secret>", hours=24 * 30)
 src.records()
-m = pd.read_csv("labels.csv").merge(src.risk, left_on="logId", right_on="event_id")
+m = pd.read_csv("data/labels.csv").merge(src.risk, left_on="logId", right_on="event_id")
 print(m.groupby("label").flagged.mean())
 ```
 
