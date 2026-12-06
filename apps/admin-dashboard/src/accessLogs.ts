@@ -119,15 +119,86 @@ type MonitorCallbacks = {
   onUnauthorized: () => void;
 };
 
+async function readStream(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  onEvent: (event: string) => boolean,
+) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let line = "";
+  let event = "";
+  let hasData = false;
+  let afterCarriageReturn = false;
+  const processLine = () => {
+    if (!line) {
+      const keepReading = !hasData || onEvent(event || "message");
+      event = "";
+      hasData = false;
+      return keepReading;
+    }
+    if (!line.startsWith(":")) {
+      const colon = line.indexOf(":");
+      const field = colon < 0 ? line : line.slice(0, colon);
+      let value = colon < 0 ? "" : line.slice(colon + 1);
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "event") event = value;
+      else if (field === "data") hasData = true;
+    }
+    return true;
+  };
+
+  try {
+    while (!signal.aborted) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      for (const char of decoder.decode(chunk.value, { stream: true })) {
+        if (afterCarriageReturn) {
+          afterCarriageReturn = false;
+          if (char === "\n") continue;
+        }
+        if (char === "\r" || char === "\n") {
+          const keepReading = processLine();
+          line = "";
+          afterCarriageReturn = char === "\r";
+          if (!keepReading) return;
+        } else {
+          line += char;
+          if (line.length > 262_144) throw new Error("Live update message is too large.");
+        }
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+}
+
 export function monitorAccessLogs(token: string, query: LogQuery, callbacks: MonitorCallbacks) {
   let stopped = false;
   let loading = false;
   let dirty = false;
-  let source: EventSource | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let retryDelay = 10_000;
   const controller = new AbortController();
+
+  function stop() {
+    stopped = true;
+    controller.abort();
+    if (retry) clearTimeout(retry);
+    if (refreshTimer) clearTimeout(refreshTimer);
+  }
+  const endSession = () => {
+    if (stopped) return;
+    stop();
+    callbacks.onUnauthorized();
+  };
 
   const load = async () => {
     if (stopped || loading) return;
@@ -142,7 +213,7 @@ export function monitorAccessLogs(token: string, query: LogQuery, callbacks: Mon
       }
     } catch (error) {
       if (!stopped) {
-        if (error instanceof AccessLogError && error.status === 401) callbacks.onUnauthorized();
+        if (error instanceof AccessLogError && error.status === 401) endSession();
         else callbacks.onError(error instanceof Error ? error.message : "Could not load access records.");
       }
     } finally {
@@ -162,60 +233,65 @@ export function monitorAccessLogs(token: string, query: LogQuery, callbacks: Mon
       }, 200);
     }
   };
-  const connect = () => {
+  const connect = async () => {
     if (stopped) return;
-    const params = new URLSearchParams({ access_token: token });
-    let current: EventSource;
+    const streamController = new AbortController();
+    const abortStream = () => streamController.abort();
+    controller.signal.addEventListener("abort", abortStream, { once: true });
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      streamController.abort();
+    }, 15_000);
     try {
-      current = new EventSource(`/api/v1/access-logs/stream?${params}`);
-    } catch (error) {
-      callbacks.onError(error instanceof Error ? `Cannot open live updates: ${error.message}` : "Cannot open live updates.");
-      callbacks.onConnection("reconnecting");
-      scheduleLoad();
-      retry = setTimeout(connect, retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 30_000);
-      return;
-    }
-    source = current;
-    current.addEventListener("ready", () => {
-      if (stopped || source !== current) return;
-      retryDelay = 10_000;
-      callbacks.onConnection("live");
-      scheduleLoad();
-    });
-    for (const event of ["access-log", "risk-update", "reload"]) {
-      current.addEventListener(event, () => {
-        if (!stopped && source === current) scheduleLoad();
+      const response = await fetch("/api/v1/access-logs/stream", {
+        headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+        credentials: "same-origin",
+        signal: streamController.signal,
       });
+      if (stopped) return;
+      if (response.status === 401) {
+        endSession();
+        return;
+      }
+      if (!response.ok) throw new Error(`Live updates are unavailable (HTTP ${response.status}).`);
+      if (!/^text\/event-stream(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "") || !response.body) {
+        throw new Error("The server returned an invalid live updates stream.");
+      }
+      await readStream(response.body, streamController.signal, (event) => {
+        if (stopped) return false;
+        if (event === "ready") {
+          clearTimeout(timeout);
+          retryDelay = 10_000;
+          callbacks.onConnection("live");
+          scheduleLoad();
+        } else if (event === "access-log" || event === "risk-update" || event === "reload") {
+          scheduleLoad();
+        } else if (event === "session-ended") {
+          endSession();
+          return false;
+        } else if (event === "resync") {
+          return false;
+        }
+        return true;
+      });
+    } catch (error) {
+      if (!stopped && !timedOut) callbacks.onError(error instanceof Error ? error.message : "Cannot open live updates.");
+    } finally {
+      clearTimeout(timeout);
+      controller.signal.removeEventListener("abort", abortStream);
     }
-    current.addEventListener("session-ended", () => {
-      if (stopped || source !== current) return;
-      current.close();
-      source = null;
-      callbacks.onUnauthorized();
-    });
-    const reconnect = () => {
-      if (stopped || source !== current) return;
-      current.close();
-      source = null;
-      callbacks.onConnection("reconnecting");
-      scheduleLoad();
-      retry = setTimeout(connect, retryDelay);
-      retryDelay = Math.min(retryDelay * 2, 30_000);
-    };
-    current.addEventListener("resync", reconnect);
-    current.addEventListener("error", reconnect);
+    if (stopped) return;
+    if (timedOut) callbacks.onError("Live updates timed out while connecting.");
+    callbacks.onConnection("reconnecting");
+    scheduleLoad();
+    retry = setTimeout(() => void connect(), retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 30_000);
   };
   callbacks.onConnection("connecting");
-  connect();
+  void connect();
   return {
     refresh: scheduleLoad,
-    stop() {
-      stopped = true;
-      controller.abort();
-      source?.close();
-      if (retry) clearTimeout(retry);
-      if (refreshTimer) clearTimeout(refreshTimer);
-    },
+    stop,
   };
 }

@@ -65,12 +65,13 @@ Live access-log and risk changes trigger a reload of the current page. The
 stream is opened before the list is loaded; after a disconnect it reconnects
 with the current token and reloads the page to recover missed changes. While
 disconnected, the page warns that records may be out of date. The stream
-closes when leaving the page or signing out. As with the rest of the dashboard,
+also times out and loads the current page if it does not become ready within
+15 seconds. The stream closes when leaving the page or signing out. As with the rest of the dashboard,
 session expiry requires signing in again; there is no token refresh.
 
-The stream endpoint accepts the access token in its query string because
-EventSource cannot set an authorization header. Configure proxies and access
-logs not to record query strings for this endpoint, and use HTTPS.
+The dashboard opens the stream with a bearer token in the Authorization header,
+not the URL. Use HTTPS and configure proxies and access logs not to record
+authorization headers.
 
 Permissions, role preview, and their actions remain demo data
 and are not connected to the backend. The preview selector is not an

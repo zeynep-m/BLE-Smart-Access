@@ -9,21 +9,31 @@ const log = {
 };
 const page = (data: unknown[] = [log]) => new Response(JSON.stringify({ data, page: { nextCursor: null } }));
 
-class FakeEventSource extends EventTarget {
-  static instances: FakeEventSource[] = [];
-  closed = false;
-  constructor(readonly url: string) {
-    super();
-    FakeEventSource.instances.push(this);
-  }
-  close() { this.closed = true; }
-  emit(name: string) { this.dispatchEvent(new Event(name)); }
+function createStream() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const cancel = vi.fn();
+  const body = new ReadableStream<Uint8Array>({
+    start(value) { controller = value; },
+    cancel,
+  });
+  return {
+    cancel,
+    send(value: string | Uint8Array) {
+      controller.enqueue(typeof value === "string" ? new TextEncoder().encode(value) : value);
+    },
+    close() { controller.close(); },
+    response(signal: AbortSignal) {
+      signal.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")), { once: true });
+      return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+    },
+  };
 }
+
+const callbacks = () => ({ onConnection: vi.fn(), onLoading: vi.fn(), onPage: vi.fn(), onError: vi.fn(), onUnauthorized: vi.fn() });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  FakeEventSource.instances = [];
 });
 
 describe("access records", () => {
@@ -57,82 +67,183 @@ describe("access records", () => {
 
   it("opens the stream before loading and reloads if an event arrives during a fetch", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("EventSource", FakeEventSource);
+    const stream = createStream();
     let finish!: (response: Response) => void;
     const fetchMock = vi.fn()
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(stream.response(options.signal!)))
       .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))
       .mockResolvedValueOnce(page([{ ...log, riskScore: 0.8 }]));
     vi.stubGlobal("fetch", fetchMock);
-    const callbacks = { onConnection: vi.fn(), onLoading: vi.fn(), onPage: vi.fn(), onError: vi.fn(), onUnauthorized: vi.fn() };
-    const monitor = monitorAccessLogs("secret", query, callbacks);
-    const stream = FakeEventSource.instances[0];
-    expect(stream.url).toContain("access_token=secret");
-    expect(fetchMock).not.toHaveBeenCalled();
-    stream.emit("ready");
+    const handlers = callbacks();
+    const monitor = monitorAccessLogs("secret", query, handlers);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/access-logs/stream", expect.objectContaining({
+      headers: { Authorization: "Bearer secret", Accept: "text/event-stream" },
+      credentials: "same-origin",
+    }));
+
+    const frame = new TextEncoder().encode(": café\r\nid: 5\r\nevent: ready\r\ndata: {}\r\n");
+    const split = frame.indexOf(0xc3) + 1;
+    stream.send(frame.slice(0, split));
+    stream.send(frame.slice(split));
     await vi.advanceTimersByTimeAsync(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    stream.emit("risk-update");
-    finish(page());
+    stream.send("\r");
+    stream.send("\n");
     await vi.advanceTimersByTimeAsync(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(callbacks.onPage).toHaveBeenLastCalledWith(expect.objectContaining({ logs: [expect.objectContaining({ riskScore: 0.8 })] }));
+    stream.send("event: risk-update\rdata: {}\r\r");
+    await vi.advanceTimersByTimeAsync(0);
+    finish(page());
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(handlers.onPage).toHaveBeenLastCalledWith(expect.objectContaining({ logs: [expect.objectContaining({ riskScore: 0.8 })] }));
     monitor.stop();
-    expect(stream.closed).toBe(true);
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
   });
 
   it("reloads after a listener outage and reconnects without a new token", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("EventSource", FakeEventSource);
-    const fetchMock = vi.fn().mockResolvedValue(page());
+    const first = createStream();
+    const second = createStream();
+    const fetchMock = vi.fn()
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(first.response(options.signal!)))
+      .mockResolvedValueOnce(page())
+      .mockResolvedValueOnce(page())
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(second.response(options.signal!)))
+      .mockResolvedValueOnce(page());
     vi.stubGlobal("fetch", fetchMock);
-    const callbacks = { onConnection: vi.fn(), onLoading: vi.fn(), onPage: vi.fn(), onError: vi.fn(), onUnauthorized: vi.fn() };
-    const monitor = monitorAccessLogs("secret", query, callbacks);
-    const first = FakeEventSource.instances[0];
-    first.emit("ready");
+    const handlers = callbacks();
+    const monitor = monitorAccessLogs("secret", query, handlers);
+    first.send("event: ready\ndata: {}\n\n");
     await vi.advanceTimersByTimeAsync(200);
-    first.emit("resync");
-    expect(first.closed).toBe(true);
-    expect(callbacks.onConnection).toHaveBeenLastCalledWith("reconnecting");
+    first.send("event: resync\ndata: {}\n\n");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.cancel).toHaveBeenCalledTimes(1);
+    expect(handlers.onConnection).toHaveBeenLastCalledWith("reconnecting");
     await vi.advanceTimersByTimeAsync(10_000);
-    const second = FakeEventSource.instances[1];
-    expect(second.url).toContain("access_token=secret");
-    second.emit("ready");
+    expect(fetchMock.mock.calls[3][0]).toBe("/api/v1/access-logs/stream");
+    expect(fetchMock.mock.calls[3][1].headers.Authorization).toBe("Bearer secret");
+    second.send("event: ready\ndata: {}\n\n");
     await vi.advanceTimersByTimeAsync(200);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     monitor.stop();
-    expect(second.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(5000);
-    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
-  it("ends the session when the stream or snapshot reports revoked access", async () => {
+  it.each(["session-ended", "stream 401", "snapshot 401"])("ends the session once on %s", async (failure) => {
     vi.useFakeTimers();
-    vi.stubGlobal("EventSource", FakeEventSource);
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
-    const callbacks = { onConnection: vi.fn(), onLoading: vi.fn(), onPage: vi.fn(), onError: vi.fn(), onUnauthorized: vi.fn() };
-    const first = monitorAccessLogs("token", query, callbacks);
-    FakeEventSource.instances[0].emit("session-ended");
-    expect(callbacks.onUnauthorized).toHaveBeenCalledTimes(1);
-    first.stop();
-    const second = monitorAccessLogs("token", query, callbacks);
-    FakeEventSource.instances[1].emit("ready");
+    const stream = createStream();
+    const fetchMock = vi.fn()
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(
+        failure === "stream 401" ? new Response(null, { status: 401 }) : stream.response(options.signal!),
+      ))
+      .mockResolvedValue(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const handlers = callbacks();
+    const monitor = monitorAccessLogs("token", query, handlers);
+    if (failure === "session-ended") stream.send("event: session-ended\ndata: {}\n\n");
+    if (failure === "snapshot 401") stream.send("event: ready\ndata: {}\n\n");
     await vi.advanceTimersByTimeAsync(200);
-    expect(callbacks.onUnauthorized).toHaveBeenCalledTimes(2);
-    second.stop();
+    expect(handlers.onUnauthorized).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(handlers.onUnauthorized).toHaveBeenCalledTimes(1);
+    monitor.stop();
   });
 
   it("ignores an in-flight response after leaving the page", async () => {
     vi.useFakeTimers();
-    vi.stubGlobal("EventSource", FakeEventSource);
+    const stream = createStream();
     let finish!: (response: Response) => void;
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => new Promise<Response>((resolve) => { finish = resolve; })));
-    const callbacks = { onConnection: vi.fn(), onLoading: vi.fn(), onPage: vi.fn(), onError: vi.fn(), onUnauthorized: vi.fn() };
-    const monitor = monitorAccessLogs("token", query, callbacks);
-    FakeEventSource.instances[0].emit("ready");
+    const fetchMock = vi.fn()
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(stream.response(options.signal!)))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    vi.stubGlobal("fetch", fetchMock);
+    const handlers = callbacks();
+    const monitor = monitorAccessLogs("token", query, handlers);
+    stream.send("event: ready\ndata: {}\n\n");
     await vi.advanceTimersByTimeAsync(200);
     monitor.stop();
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(true);
     finish(page());
     await vi.advanceTimersByTimeAsync(0);
-    expect(callbacks.onPage).not.toHaveBeenCalled();
+    expect(handlers.onPage).not.toHaveBeenCalled();
+  });
+
+  it.each([403, 429, 503])("reports stream HTTP %i and retries", async (status) => {
+    vi.useFakeTimers();
+    const stream = createStream();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status }))
+      .mockResolvedValueOnce(page())
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(stream.response(options.signal!)));
+    vi.stubGlobal("fetch", fetchMock);
+    const handlers = callbacks();
+    const monitor = monitorAccessLogs("token", query, handlers);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handlers.onError).toHaveBeenCalledWith(`Live updates are unavailable (HTTP ${status}).`);
+    expect(handlers.onConnection).toHaveBeenLastCalledWith("reconnecting");
+    expect(handlers.onUnauthorized).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    monitor.stop();
+  });
+
+  it.each(["headers", "ready event"])("times out waiting for %s, loads records and retries", async (waitingFor) => {
+    vi.useFakeTimers();
+    const stalled = createStream();
+    const next = createStream();
+    let attempts = 0;
+    const fetchMock = vi.fn((url: string, options: RequestInit) => {
+      if (url !== "/api/v1/access-logs/stream") return Promise.resolve(page());
+      attempts++;
+      if (attempts > 1) return Promise.resolve(next.response(options.signal!));
+      if (waitingFor === "ready event") return Promise.resolve(stalled.response(options.signal!));
+      return new Promise<Response>((_resolve, reject) => {
+        options.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const handlers = callbacks();
+    const monitor = monitorAccessLogs("token", query, handlers);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(handlers.onConnection).toHaveBeenLastCalledWith("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(handlers.onError).toHaveBeenCalledWith("Live updates timed out while connecting.");
+    expect(handlers.onConnection).toHaveBeenLastCalledWith("reconnecting");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(handlers.onPage).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[1][1].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(9_800);
+    expect(attempts).toBe(2);
+    next.send("event: ready\ndata: {}\n\n");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(handlers.onConnection).toHaveBeenLastCalledWith("live");
+    expect(handlers.onPage).toHaveBeenCalledTimes(2);
+    monitor.stop();
+  });
+
+  it("reconnects on an unexpected stream close and rejects incomplete frames", async () => {
+    vi.useFakeTimers();
+    const stream = createStream();
+    const next = createStream();
+    const fetchMock = vi.fn()
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(stream.response(options.signal!)))
+      .mockResolvedValueOnce(page())
+      .mockImplementationOnce((_url: string, options: RequestInit) => Promise.resolve(next.response(options.signal!)));
+    vi.stubGlobal("fetch", fetchMock);
+    const handlers = callbacks();
+    const monitor = monitorAccessLogs("token", query, handlers);
+    stream.send("event: ready\n\nevent: ready\ndata: {}");
+    stream.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handlers.onConnection).not.toHaveBeenCalledWith("live");
+    expect(handlers.onConnection).toHaveBeenLastCalledWith("reconnecting");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    monitor.stop();
   });
 });
