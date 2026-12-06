@@ -18,6 +18,9 @@ function loadAdapter(filename, imports) {
       return imports[name];
     },
     atob,
+    btoa,
+    setTimeout,
+    clearTimeout,
   }, { filename });
   return exports;
 }
@@ -26,12 +29,23 @@ const constants = {
   ACCESS_SERVICE_UUID: "service-id",
   DEVICE_STATUS_CHARACTERISTIC_UUID: "status-id",
   CHALLENGE_CHARACTERISTIC_UUID: "challenge-id",
+  ACCESS_REQUEST_CHARACTERISTIC_UUID: "request-id",
+  ACCESS_RESPONSE_CHARACTERISTIC_UUID: "response-id",
 };
 const { startAccessDeviceScan } = loadAdapter("scanner.ts", { "./constants": constants });
 const { readAdvertisedDoorBleId, readDeviceStatus, readFreshChallenge, BleProtocolError } =
   loadAdapter("identity.ts", { "./constants": constants });
 const { observeBluetoothState } = loadAdapter("permissions.ts", {
   "react-native-ble-plx": { State: { PoweredOn: "PoweredOn" } },
+});
+const { unlockConnectedDoor } = loadAdapter("unlockAdapter.ts", {
+  "./constants": constants,
+  "./identity": {
+    readDeviceStatus: async () => ({ device_ref: 3, door_ble_id: 42, state: "ready" }),
+    readFreshChallenge: async () => ({ challenge: "test-challenge" }),
+  },
+  "./unlock": require("./unlock.ts"),
+  "expo-modules-core": { uuid: { v4: () => "550e8400-e29b-41d4-a716-446655440000" } },
 });
 
 test("scanner accepts a later valid advertisement, deduplicates it, and ignores events after stop", async () => {
@@ -88,6 +102,49 @@ test("status and challenge reads validate the door identity and challenge payloa
   assert.equal((await readFreshChallenge(device)).challenge, challenge.challenge);
   challenge = { version: 1, type: "challenge", challenge: "invalid" };
   await assert.rejects(readFreshChallenge(device), /unsupported format/);
+});
+
+test("unlock adapter waits for notification readiness and sends a request only with enough MTU", async () => {
+  let listener;
+  let polls = 0;
+  let removed = 0;
+  let request;
+  let issued = 0;
+  const device = {
+    id: "device",
+    monitorCharacteristicForService: (_service, _characteristic, callback) => {
+      listener = callback;
+      return { remove: () => { removed++; } };
+    },
+    characteristicsForService: async () => [{
+      uuid: "response-id", isNotifiable: true, isNotifying: ++polls >= 2,
+    }],
+    writeCharacteristicWithResponseForService: async (_service, characteristic, value) => {
+      assert.equal(characteristic, "request-id");
+      request = JSON.parse(Buffer.from(value, "base64").toString());
+      listener(null, { value: Buffer.from(JSON.stringify({
+        version: 1, type: "unlock_result", request_id: request.request_id, result: "granted", reason: null,
+      })).toString("base64") });
+    },
+  };
+  const manager = { devices: async () => [{ mtu: 200 }] };
+  const post = async (path, body) => {
+    issued++;
+    assert.equal(path, "/access/credentials");
+    assert.equal(body.doorId, 42);
+    assert.equal(body.deviceChallenge, "test-challenge");
+    return Response.json({ decision: "GRANTED", reasonCode: "OK", credential: { blob: "A".repeat(107) } }, { status: 201 });
+  };
+  assert.equal((await unlockConnectedDoor(manager, device, 42, post, new AbortController().signal)).kind, "granted");
+  assert.equal(issued, 1);
+  assert.equal(request.door_ble_id, 42);
+  assert.equal(removed, 1);
+  assert.ok(polls >= 2);
+
+  const smallMtu = { devices: async () => [{ mtu: 23 }] };
+  assert.equal((await unlockConnectedDoor(smallMtu, device, 42, post, new AbortController().signal)).kind, "error");
+  assert.equal(issued, 1);
+  assert.equal(removed, 2);
 });
 
 test("a Bluetooth state event wins over a late initial state read", async () => {

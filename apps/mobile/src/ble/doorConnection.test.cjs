@@ -149,3 +149,29 @@ test("dispose waits for pending operations and disconnects without publishing st
   assert.equal(f.latest().status, "connecting");
   assert.ok(f.calls.includes("disconnect"));
 });
+
+for (const interruption of ["disconnect", "device drop", "session", "dispose"]) {
+  test(`${interruption} immediately cancels an active unlock`, async () => {
+    let activeSignal;
+    const finished = deferred();
+    const f = fixture({ unlock: async (_device, _door, signal) => {
+      activeSignal = signal;
+      await finished.promise;
+      return { kind: "unknown", message: "Check the door." };
+    } });
+    const session = new AbortController();
+    f.controller.connect(door);
+    await tick();
+    const attempt = f.controller.unlock(session.signal);
+    assert.ok(activeSignal);
+    assert.equal((await f.controller.unlock(session.signal)).kind, "error");
+    if (interruption === "disconnect") void f.controller.disconnect();
+    if (interruption === "device drop") f.drop(new Error("lost"));
+    if (interruption === "session") session.abort();
+    if (interruption === "dispose") void f.controller.dispose();
+    assert.equal(activeSignal.aborted, true);
+    finished.resolve();
+    assert.equal((await attempt).kind, "unknown");
+    await f.controller.dispose();
+  });
+}

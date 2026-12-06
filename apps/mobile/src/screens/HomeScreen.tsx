@@ -24,10 +24,14 @@ function bluetoothMessage(state: State): { title: string; detail: string } {
 }
 
 export function HomeScreen({ navigation, route }: Props) {
-  const { bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain } = useDoorDiscovery();
+  const {
+    bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain,
+    unlockEnabled, unlockState, unlockDoor,
+  } = useDoorDiscovery();
   const bluetooth = bluetoothMessage(bluetoothState);
   const ready = bluetoothState === State.PoweredOn && !bluetoothError;
   const canScan = connection.status === "idle" || connection.status === "error";
+  const canConnect = canScan && unlockState?.kind !== "working";
   const status = bluetoothError ?? (!ready ? bluetooth.detail :
     discovery.error ?? (discovery.status === "scanning"
       ? "Searching for access devices…"
@@ -51,9 +55,22 @@ export function HomeScreen({ navigation, route }: Props) {
       </View>
 
       <View style={styles.notice}>
-        <Text style={styles.noticeTitle}>Door unlocking is not connected yet</Text>
-        <Text style={styles.noticeText}>Connecting does not verify access or open a door.</Text>
+        <Text style={styles.noticeTitle}>{unlockEnabled ? "Bench testing only" : "Door unlocking is not available yet"}</Text>
+        <Text style={styles.noticeText}>
+          {unlockEnabled ? "Use only with the approved tabletop test setup. Connecting does not verify access." :
+            "Connecting does not verify access or open a door."}
+        </Text>
       </View>
+
+      {unlockState && (
+        <View style={styles.connectionCard} accessibilityLiveRegion="polite">
+          <Text style={styles.connectionTitle}>
+            {unlockState.kind === "working" ? "Unlocking…" : unlockState.kind === "granted" ? "Device reported unlock" :
+              unlockState.kind === "denied" ? "Access denied" : unlockState.kind === "unknown" ? "Outcome unknown" : "Unlock unavailable"}
+          </Text>
+          <Text style={styles.connectionDetail}>{unlockState.message}</Text>
+        </View>
+      )}
 
       {connection.status !== "idle" && (
         <View style={styles.connectionCard} accessibilityLiveRegion="polite">
@@ -64,9 +81,17 @@ export function HomeScreen({ navigation, route }: Props) {
           </Text>
           <Text style={styles.connectionDetail}>
             {connection.error ?? (connection.status === "connected"
-              ? "Device status checked and challenge read. Unlocking is not available."
+              ? unlockEnabled ? "Ready to request access for the tabletop test." : "Device status checked. Unlocking is not available."
               : "Please wait.")}
           </Text>
+          {unlockEnabled && connection.status === "connected" && (
+            <Pressable onPress={unlockDoor} accessibilityRole="button"
+              disabled={unlockState?.kind === "working"}
+              accessibilityState={{ disabled: unlockState?.kind === "working" }}
+              style={styles.scanButton}>
+              <Text style={styles.scanButtonText}>{unlockState?.kind === "working" ? "Request in progress" : "Unlock test device"}</Text>
+            </Pressable>
+          )}
           {(connection.status === "connecting" || connection.status === "connected" || connection.status === "cleanup-error") && (
             <Pressable onPress={disconnectDoor} accessibilityRole="button" style={styles.scanButton}>
               <Text style={styles.scanButtonText}>{connection.status === "connecting" ? "Cancel" : connection.status === "cleanup-error" ? "Retry disconnect" : "Disconnect"}</Text>
@@ -95,11 +120,14 @@ export function HomeScreen({ navigation, route }: Props) {
       <Text style={styles.disclaimer}>
         Results are from the current or last scan and may no longer be nearby. Advertised identifiers and names are not proof of identity or authorization.
       </Text>
+      {canScan && unlockState?.kind === "working" && (
+        <Text style={styles.disclaimer}>Wait for the unlock result before connecting to another device.</Text>
+      )}
       {discovery.doors.map((door) => (
         <Pressable key={door.deviceId} style={styles.doorCard} onPress={() => connectDoor(door)}
-          disabled={!ready || !canScan} accessibilityRole="button"
+          disabled={!ready || !canConnect} accessibilityRole="button"
           accessibilityLabel={`Connect to door ${door.doorBleId}`}
-          accessibilityState={{ disabled: !ready || !canScan }}>
+          accessibilityState={{ disabled: !ready || !canConnect }}>
           <View style={styles.doorIcon}><Text style={styles.doorIconText}>▢</Text></View>
           <View style={styles.doorCardText}>
             <Text style={styles.doorCardName}>Door {door.doorBleId}</Text>

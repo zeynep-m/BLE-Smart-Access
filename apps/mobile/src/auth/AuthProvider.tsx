@@ -29,6 +29,8 @@ type AuthContextValue = {
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   authenticatedGet: (path: string, signal?: AbortSignal) => Promise<Response>;
+  authenticatedPost: (path: string, body: unknown, signal?: AbortSignal) => Promise<Response>;
+  getSessionSignal: () => AbortSignal;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -53,10 +55,12 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [isRestoring, setIsRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+  const sessionAbort = useRef(new AbortController());
   const requests = useRef(createAuthenticatedRequests({
     getTokens: getAuthTokens,
     refresh: sessionManager.refresh,
     signedOut: (message) => {
+      sessionAbort.current.abort();
       setSessionMessage(message);
       setUser(null);
     },
@@ -73,6 +77,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setSessionMessage(result.message);
         return;
       }
+      sessionAbort.current = new AbortController();
       setSessionMessage(null);
       setUser(result.session.user);
     } catch (error) {
@@ -87,9 +92,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [restoreSession]);
 
   const signIn = useCallback(async (email: string, password: string) => {
+    sessionAbort.current.abort();
     requests.invalidate();
     await requests.exclusive(async () => {
       const authenticatedUser = await login(email, password);
+      sessionAbort.current = new AbortController();
       setRestoreError(null);
       setSessionMessage(null);
       setUser(authenticatedUser);
@@ -97,26 +104,12 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [requests]);
 
   const signOut = useCallback(async () => {
+    sessionAbort.current.abort();
     requests.invalidate();
-    await requests.exclusive(async () => {
-      const tokens = await getAuthTokens();
-      if (!tokens) {
-        setSessionMessage(
-          "Local session cleared, but server logout could not be confirmed. Please sign in again.",
-        );
-        setUser(null);
-        return;
-      }
-
-      try {
-        await logout(tokens.accessToken);
-      } catch (error) {
-        if (!(error instanceof AuthApiError && error.status === 401)) {
-          throw error;
-        }
-
-        const result = await sessionManager.refresh(tokens.refreshToken);
-        if (result.kind === "signed-out") {
+    try {
+      await requests.exclusive(async () => {
+        const tokens = await getAuthTokens();
+        if (!tokens) {
           setSessionMessage(
             "Local session cleared, but server logout could not be confirmed. Please sign in again.",
           );
@@ -124,12 +117,32 @@ export function AuthProvider({ children }: PropsWithChildren) {
           return;
         }
 
-        await logout(result.session.accessToken);
-      }
+        try {
+          await logout(tokens.accessToken);
+        } catch (error) {
+          if (!(error instanceof AuthApiError && error.status === 401)) {
+            throw error;
+          }
 
-      await clearAuthTokens();
-      setUser(null);
-    });
+          const result = await sessionManager.refresh(tokens.refreshToken);
+          if (result.kind === "signed-out") {
+            setSessionMessage(
+              "Local session cleared, but server logout could not be confirmed. Please sign in again.",
+            );
+            setUser(null);
+            return;
+          }
+
+          await logout(result.session.accessToken);
+        }
+
+        await clearAuthTokens();
+        setUser(null);
+      });
+    } catch (error) {
+      sessionAbort.current = new AbortController();
+      throw error;
+    }
   }, [requests]);
 
   const authenticatedGet = useCallback((path: string, signal?: AbortSignal) => {
@@ -143,6 +156,21 @@ export function AuthProvider({ children }: PropsWithChildren) {
     );
   }, [requests]);
 
+  const authenticatedPost = useCallback((path: string, body: unknown, signal?: AbortSignal) => {
+    const url = `${getApiBaseUrl()}${path}`;
+    return requests.request(
+      (accessToken) => fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      }),
+      signal,
+    );
+  }, [requests]);
+
+  const getSessionSignal = useCallback(() => sessionAbort.current.signal, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -154,6 +182,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
         signIn,
         signOut,
         authenticatedGet,
+        authenticatedPost,
+        getSessionSignal,
       }}
     >
       {children}
