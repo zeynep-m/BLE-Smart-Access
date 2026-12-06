@@ -1,40 +1,59 @@
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import type { RootStackParamList } from "../navigation/AppNavigator";
-
-type Props = NativeStackScreenProps<RootStackParamList, "Login">;
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { LoginError } from "../auth/login";
+import { useAuth } from "../auth/AuthProvider";
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function LoginScreen({}: Props) {
+export function LoginScreen() {
+  const { signIn, sessionMessage } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const submit = () => {
+  const submit = async () => {
+    if (isSubmitting) return;
     const normalizedEmail = email.trim();
 
-    if (!normalizedEmail || !emailPattern.test(normalizedEmail)) {
+    if (
+      !normalizedEmail ||
+      normalizedEmail.length > 254 ||
+      !emailPattern.test(normalizedEmail)
+    ) {
       setError("Enter a valid email address.");
       return;
     }
 
-    if (!password) {
-      setError("Enter your password.");
+    if (password.length < 8 || password.length > 128) {
+      setError("Password must be between 8 and 128 characters.");
       return;
     }
 
-    setError("Sign-in service is not connected yet.");
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await signIn(normalizedEmail, password);
+    } catch (loginError) {
+      setError(
+        loginError instanceof LoginError
+          ? loginError.message
+          : "An unexpected error occurred. Please try again.",
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
     <View style={styles.screen}>
       <View style={styles.content}>
-        <View style={styles.logo}>
-          <Text style={styles.logoText}>B</Text>
-        </View>
+        <Image
+          accessibilityLabel="BLE Smart Access logo"
+          source={require("../../assets/logo.png")}
+          style={styles.logo}
+        />
         <Text style={styles.eyebrow}>BLE SMART ACCESS</Text>
         <Text style={styles.title}>Welcome back</Text>
         <Text style={styles.subtitle}>Sign in to access your assigned doors.</Text>
@@ -50,6 +69,7 @@ export function LoginScreen({}: Props) {
               setEmail(value);
               setError(null);
             }}
+            editable={!isSubmitting}
             placeholder="you@example.com"
             placeholderTextColor="#6B7280"
             style={styles.input}
@@ -74,6 +94,7 @@ export function LoginScreen({}: Props) {
               setPassword(value);
               setError(null);
             }}
+            editable={!isSubmitting}
             placeholder="Enter your password"
             placeholderTextColor="#6B7280"
             secureTextEntry={!showPassword}
@@ -82,15 +103,19 @@ export function LoginScreen({}: Props) {
             value={password}
           />
 
-          {error && <Text style={styles.error}>{error}</Text>}
+          {(error || sessionMessage) && (
+            <Text style={styles.error}>{error || sessionMessage}</Text>
+          )}
 
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Log in"
             onPress={submit}
-            style={styles.loginButton}
+            accessibilityState={{ disabled: isSubmitting }}
+            disabled={isSubmitting}
+            style={[styles.loginButton, isSubmitting && styles.loginButtonDisabled]}
           >
-            <Text style={styles.loginButtonText}>Log in</Text>
+            <Text style={styles.loginButtonText}>{isSubmitting ? "Signing in..." : "Log in"}</Text>
           </Pressable>
         </View>
 
@@ -111,19 +136,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
   },
   logo: {
-    alignItems: "center",
     alignSelf: "center",
-    backgroundColor: "#7C3AED",
-    borderRadius: 22,
     height: 72,
-    justifyContent: "center",
     marginBottom: 20,
     width: 72,
-  },
-  logoText: {
-    color: "#FFFFFF",
-    fontSize: 36,
-    fontWeight: "900",
   },
   eyebrow: {
     color: "#A78BFA",
@@ -188,6 +204,9 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     justifyContent: "center",
     minHeight: 52,
+  },
+  loginButtonDisabled: {
+    opacity: 0.7,
   },
   loginButtonText: {
     color: "#FFFFFF",

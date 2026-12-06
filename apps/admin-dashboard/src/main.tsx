@@ -1,7 +1,10 @@
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { dashboardTitle } from "./config";
+import { login, logout, type DashboardSession } from "./auth";
+import { UsersView } from "./UsersView";
+import logo from "./assets/logo.png";
 
 type UserStatus = "Active" | "Inactive";
 type AdminRole = "Administrator" | "Viewer";
@@ -14,7 +17,7 @@ type User = {
   status: UserStatus;
 };
 
-const initialUsers: User[] = [
+const demoUsers: User[] = [
   { id: "U-1042", name: "Mina Aydın", email: "mina@example.com", department: "Facilities", status: "Active" },
   { id: "U-1043", name: "Can Korkmaz", email: "can@example.com", department: "Operations", status: "Active" },
   { id: "U-1044", name: "Elif Sarı", email: "elif@example.com", department: "Security", status: "Active" },
@@ -69,14 +72,14 @@ const initialAccessRecords: AccessRecord[] = [
   { id: "E-000808", timestamp: "2026-11-20 21:58:03", userId: "U-1045", doorId: "D-104", result: "Granted" },
 ];
 
-function LoginScreen({ onLogin, sessionExpired }: { onLogin: () => void; sessionExpired: boolean }) {
+function LoginScreen({ onLogin, sessionExpired }: { onLogin: (session: DashboardSession) => void; sessionExpired: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const submit = (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
     if (!email.trim() || !password) {
@@ -88,21 +91,24 @@ function LoginScreen({ onLogin, sessionExpired }: { onLogin: () => void; session
       return;
     }
     setLoading(true);
-    window.setTimeout(() => {
+    try {
+      onLogin(await login(email.trim(), password));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Sign-in failed. Please try again.");
+    } finally {
       setLoading(false);
-      onLogin();
-    }, 700);
+    }
   };
 
   return (
     <main className="login-screen">
       <form className="login-card" onSubmit={submit} noValidate>
-        <div className="login-brand"><span className="brand-mark">B</span><span>BLE Smart Access</span></div>
+        <div className="login-brand"><img className="brand-mark" src={logo} alt="" /><span>{dashboardTitle}</span></div>
         {sessionExpired && <div className="login-error" role="alert">Your session expired. Sign in again.</div>}
         <h1>Administrator sign in</h1>
         <p className="login-subtitle">Enter your account details to continue.</p>
-        <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(error)} /></label>
-        <label>Password<div className="password-field"><input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="••••••••" /><button type="button" onClick={() => setShowPassword((value) => !value)}>{showPassword ? "Hide" : "Show"}</button></div></label>
+        <label>Email<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" aria-invalid={Boolean(error)} /></label>
+        <label>Password<div className="password-field"><input type={showPassword ? "text" : "password"} autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="••••••••" /><button type="button" onClick={() => setShowPassword((value) => !value)}>{showPassword ? "Hide" : "Show"}</button></div></label>
         {error && <div className="login-error" role="alert">{error}</div>}
         <button className="primary-button login-button" type="submit" disabled={loading}>{loading ? "Signing in…" : "Log in"}</button>
       </form>
@@ -111,16 +117,18 @@ function LoginScreen({ onLogin, sessionExpired }: { onLogin: () => void; session
 }
 
 function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [session, setSession] = useState<DashboardSession | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [loggingOut, setLoggingOut] = useState<DashboardSession | null>(null);
+  const [logoutError, setLogoutError] = useState<{ session: DashboardSession; message: string } | null>(null);
   const [role, setRole] = useState<AdminRole>("Administrator");
-
-  const [users, setUsers] = useState(initialUsers);
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"All" | UserStatus>("All");
-  const [formMode, setFormMode] = useState<"add" | "edit" | null>(null);
-  const [editingUser, setEditingUser] = useState<User | null>(null);
-  const [deactivatingUser, setDeactivatingUser] = useState<User | null>(null);
+  const activeSession = useRef(session);
+  activeSession.current = session;
+  const handleUnauthorized = useCallback((token: string) => {
+    if (activeSession.current?.accessToken !== token) return;
+    setSession(null);
+    setSessionExpired(true);
+  }, []);
   const [toast, setToast] = useState("");
   const [activePage, setActivePage] = useState<"users" | "permissions" | "records">(() => {
     const hash = window.location.hash;
@@ -142,48 +150,43 @@ function App() {
     return () => window.removeEventListener("hashchange", updatePageFromHash);
   }, []);
 
-  const filteredUsers = users.filter((user) => {
-    const matchesSearch = `${user.name} ${user.id} ${user.email}`.toLowerCase().includes(search.toLowerCase());
-    const matchesStatus = statusFilter === "All" || user.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  });
+  useEffect(() => {
+    if (!session) return;
+    const expire = () => {
+      if (Date.now() >= session.expiresAt) {
+        setSession(null);
+        setSessionExpired(true);
+      }
+    };
+    const timer = window.setTimeout(expire, Math.max(0, session.expiresAt - Date.now()));
+    document.addEventListener("visibilitychange", expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+    };
+  }, [session]);
 
-  const openAdd = () => {
-    setEditingUser(null);
-    setFormMode("add");
-  };
-
-  const openEdit = (user: User) => {
-    setEditingUser(user);
-    setFormMode("edit");
-  };
-
-  const saveUser = (value: User) => {
-    if (formMode === "edit") {
-      setUsers((current) => current.map((user) => user.id === value.id ? value : user));
-      setToast("User saved.");
-    } else {
-      setUsers((current) => [value, ...current]);
-      setToast("User added.");
-    }
-    setFormMode(null);
-  };
-
-  if (!isAuthenticated) {
-    return <LoginScreen onLogin={() => { setSessionExpired(false); setIsAuthenticated(true); }} sessionExpired={sessionExpired} />;
+  if (!session) {
+    return <LoginScreen onLogin={(nextSession) => { setSessionExpired(false); setLogoutError(null); setSession(nextSession); }} sessionExpired={sessionExpired} />;
   }
 
-  const deactivateUser = () => {
-    if (!deactivatingUser) return;
-    setUsers((current) => current.map((user) => user.id === deactivatingUser.id ? { ...user, status: "Inactive" } : user));
-    setToast(`${deactivatingUser.name} was deactivated.`);
-    setDeactivatingUser(null);
+  const handleLogout = async () => {
+    setLogoutError(null);
+    setLoggingOut(session);
+    try {
+      await logout(session.accessToken);
+      setSession((current) => current === session ? null : current);
+    } catch (error) {
+      setLogoutError({ session, message: error instanceof Error ? error.message : "Log out could not be confirmed. Please retry." });
+    } finally {
+      setLoggingOut((current) => current === session ? null : current);
+    }
   };
 
   return (
     <div className="app-shell">
       <aside className="sidebar" aria-label="Primary navigation">
-        <div className="brand"><span className="brand-mark">B</span><span>{dashboardTitle}</span></div>
+        <div className="brand"><img className="brand-mark" src={logo} alt="" /><span>{dashboardTitle}</span></div>
         <nav className="nav">
           <a href="#dashboard">Dashboard</a>
           <a className={activePage === "users" ? "active" : ""} href="#users" aria-current={activePage === "users" ? "page" : undefined} onClick={() => setActivePage("users")}>Users</a>
@@ -194,10 +197,11 @@ function App() {
         <div className="sidebar-footer">
           <a className="help-link" href="#help">Help</a>
           <div className="signed-in">
-            <div className="avatar">ZM</div>
-            <div><strong>Zeynep M.</strong><span>Administrator</span></div>
+            <div className="avatar">{(session.user.fullName || session.user.email).slice(0, 1).toUpperCase()}</div>
+            <div><strong>{session.user.fullName || session.user.email}</strong><span>{session.user.email}</span></div>
           </div>
-          <button className="logout" type="button" onClick={() => { setIsAuthenticated(false); setSessionExpired(true); }}>Log out</button>
+          {logoutError?.session === session && <div className="login-error" role="alert">{logoutError.message}</div>}
+          <button className="logout" type="button" onClick={handleLogout} disabled={loggingOut === session}>{loggingOut === session ? "Logging out…" : "Log out"}</button>
         </div>
       </aside>
 
@@ -206,48 +210,13 @@ function App() {
           <div><span className="breadcrumb">Home / {activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</span><h1>{activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</h1></div>
           <select className="role-chip role-select" value={role} onChange={(event) => setRole(event.target.value as AdminRole)} aria-label="Preview role"><option>Administrator</option><option>Viewer</option></select>
         </header>
+        <div className="demo-notice" role="note">Permissions, access records and role preview use demo data only. Their changes are not saved.</div>
 
         {activePage === "users" ? (
-          <main className="content">
-            <section className="page-heading">
-              <div><p className="eyebrow">USER MANAGEMENT</p><h2>Users</h2></div>
-              {role === "Administrator" && <button className="primary-button" type="button" onClick={openAdd}>+ Add user</button>}
-            </section>
-
-            <section className="toolbar" aria-label="User filters">
-              <label className="search-field">
-                <span className="sr-only">Search users</span>
-                <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, ID or email" />
-              </label>
-              <label className="filter-field">Status
-                <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as "All" | UserStatus)}>
-                  <option>All</option><option>Active</option><option>Inactive</option>
-                </select>
-              </label>
-            </section>
-
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>Name</th><th>User ID</th><th>Email</th><th>Status</th><th>Actions</th></tr></thead>
-                <tbody>
-                  {filteredUsers.map((user) => (
-                    <tr key={user.id}>
-                      <td><strong>{user.name}</strong><span className="department">{user.department}</span></td>
-                      <td className="mono">{user.id}</td>
-                      <td>{user.email}</td>
-                      <td><span className={`status ${user.status.toLowerCase()}`}><span aria-hidden="true">●</span>{user.status}</span></td>
-                      <td>{role === "Administrator" ? <div className="row-actions"><button type="button" onClick={() => openEdit(user)}>Edit</button>{user.status === "Active" && <button className="danger-link" type="button" onClick={() => setDeactivatingUser(user)}>Deactivate</button>}</div> : <span className="no-action">—</span>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {filteredUsers.length === 0 && <div className="empty-state"><strong>No users match your filters</strong><span>Try a wider search or reset the status filter.</span><button type="button" onClick={() => { setSearch(""); setStatusFilter("All"); }}>Reset filters</button></div>}
-            </div>
-            <footer className="table-footer"><span>Showing {filteredUsers.length} of {users.length} users</span><span>1 of 1</span></footer>
-          </main>
+          <UsersView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "permissions" ? (
           <PermissionsView
-            users={users}
+            users={demoUsers}
             doors={initialDoors}
             permissions={permissions}
             onAssign={() => setPermissionFormOpen(true)}
@@ -255,15 +224,13 @@ function App() {
             role={role}
           />
         ) : (
-          <AccessRecordsView users={users} doors={initialDoors} records={initialAccessRecords} role={role} />
+          <AccessRecordsView users={demoUsers} doors={initialDoors} records={initialAccessRecords} role={role} />
         )}
       </div>
 
-      {formMode && <UserForm mode={formMode} user={editingUser} users={users} onCancel={() => setFormMode(null)} onSave={saveUser} />}
-      {deactivatingUser && <ConfirmDialog title="Deactivate user?" description={`${deactivatingUser.name} will no longer be able to receive new permissions. Past access records are kept.`} confirmLabel="Deactivate" onCancel={() => setDeactivatingUser(null)} onConfirm={deactivateUser} />}
       {permissionFormOpen && (
         <PermissionForm
-          users={users}
+          users={demoUsers}
           doors={initialDoors}
           permissions={permissions}
           onCancel={() => setPermissionFormOpen(false)}
@@ -274,7 +241,7 @@ function App() {
           }}
         />
       )}
-      {revokingPermission && <ConfirmDialog title="Revoke access?" description={`This permission for ${users.find((user) => user.id === revokingPermission.userId)?.name ?? "the user"} to open ${revokingPermission.doorId} will be revoked. Past access records are kept.`} confirmLabel="Revoke access" onCancel={() => setRevokingPermission(null)} onConfirm={() => { setPermissions((current) => current.map((permission) => permission.id === revokingPermission.id ? { ...permission, status: "Revoked" } : permission)); setRevokingPermission(null); setToast("Permission revoked."); }} />}
+      {revokingPermission && <ConfirmDialog title="Revoke access?" description={`This permission for ${demoUsers.find((user) => user.id === revokingPermission.userId)?.name ?? "the user"} to open ${revokingPermission.doorId} will be revoked. Past access records are kept.`} confirmLabel="Revoke access" onCancel={() => setRevokingPermission(null)} onConfirm={() => { setPermissions((current) => current.map((permission) => permission.id === revokingPermission.id ? { ...permission, status: "Revoked" } : permission)); setRevokingPermission(null); setToast("Permission revoked."); }} />}
       {toast && <button className="toast" type="button" onClick={() => setToast("")} aria-live="polite">✓ {toast}</button>}
     </div>
   );
@@ -459,51 +426,6 @@ function PermissionForm({ users, doors, permissions, onCancel, onSave }: { users
       </div>
     </div>
     {discardOpen && <ConfirmDialog title="Discard changes?" description="Your unsaved permission changes will be lost." confirmLabel="Discard changes" onCancel={() => setDiscardOpen(false)} onConfirm={() => { setDiscardOpen(false); onCancel(); }} />}
-    </>
-  );
-}
-
-function UserForm({ mode, user, users, onCancel, onSave }: { mode: "add" | "edit"; user: User | null; users: User[]; onCancel: () => void; onSave: (user: User) => void }) {
-  const [id, setId] = useState(user?.id ?? "");
-  const [name, setName] = useState(user?.name ?? "");
-  const [email, setEmail] = useState(user?.email ?? "");
-  const [department, setDepartment] = useState(user?.department ?? "");
-  const [status, setStatus] = useState<UserStatus>(user?.status ?? "Active");
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [discardOpen, setDiscardOpen] = useState(false);
-  const initial = { id: user?.id ?? "", name: user?.name ?? "", email: user?.email ?? "", department: user?.department ?? "", status: user?.status ?? "Active" as UserStatus };
-  const dirty = id !== initial.id || name !== initial.name || email !== initial.email || department !== initial.department || status !== initial.status;
-  const requestCancel = () => dirty ? setDiscardOpen(true) : onCancel();
-
-  const submit = (event: React.FormEvent) => {
-    event.preventDefault();
-    const nextErrors: Record<string, string> = {};
-    if (!/^U-[A-Z0-9-]+$/i.test(id.trim())) nextErrors.id = "Use the format U-1042.";
-    if (mode === "add" && users.some((item) => item.id.toLowerCase() === id.trim().toLowerCase())) nextErrors.id = "This ID already exists. IDs must be unique.";
-    if (!name.trim()) nextErrors.name = "Full name is required.";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) nextErrors.email = "Enter a valid email address.";
-    if (!department.trim()) nextErrors.department = "Department is required.";
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length === 0) onSave({ id: id.trim().toUpperCase(), name: name.trim(), email: email.trim(), department: department.trim(), status });
-  };
-
-  return (
-    <>
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && requestCancel()}>
-      <form className="modal form-modal" onSubmit={submit} noValidate>
-        <div className="modal-header"><div><span className="breadcrumb">Users / {mode === "add" ? "Add user" : "Edit user"}</span><h2>{mode === "add" ? "Add user" : "Edit user"}</h2></div><button className="icon-button" type="button" aria-label="Close" onClick={requestCancel}>×</button></div>
-        <p className="required-note">Fields marked * are required.</p>
-        <div className="form-grid">
-          <label>User ID *<input value={id} disabled={mode === "edit"} onChange={(event) => setId(event.target.value)} aria-invalid={Boolean(errors.id)} /><span className="field-error">{errors.id}</span></label>
-          <label>Full name *<input value={name} onChange={(event) => setName(event.target.value)} aria-invalid={Boolean(errors.name)} /><span className="field-error">{errors.name}</span></label>
-          <label>Email *<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} aria-invalid={Boolean(errors.email)} /><span className="field-error">{errors.email}</span></label>
-          <label>Department *<input value={department} onChange={(event) => setDepartment(event.target.value)} aria-invalid={Boolean(errors.department)} /><span className="field-error">{errors.department}</span></label>
-          <label>Status *<select value={status} onChange={(event) => setStatus(event.target.value as UserStatus)}><option>Active</option><option>Inactive</option></select></label>
-        </div>
-        <div className="modal-actions"><button className="secondary-button" type="button" onClick={requestCancel}>Cancel</button><button className="primary-button" type="submit">Save user</button></div>
-      </form>
-    </div>
-    {discardOpen && <ConfirmDialog title="Discard changes?" description="Your unsaved user changes will be lost." confirmLabel="Discard changes" onCancel={() => setDiscardOpen(false)} onConfirm={() => { setDiscardOpen(false); onCancel(); }} />}
     </>
   );
 }

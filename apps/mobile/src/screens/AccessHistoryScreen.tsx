@@ -85,7 +85,7 @@ export function AccessHistoryScreen({ navigation }: Props) {
       <View style={styles.header}>
         <Text style={styles.eyebrow}>ACTIVITY</Text>
         <Text style={styles.title}>Access history</Text>
-        <Text style={styles.subtitle}>Recent entries from your doors</Text>
+        <Text style={styles.subtitle}>Demo data only. Access history is not connected yet.</Text>
       </View>
 
       <View style={styles.summaryRow}>
