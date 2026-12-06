@@ -33,8 +33,6 @@ Environment for a shared instance: `CE_INTERNAL_TOKEN`, and to pull events from 
 
 **Read the evaluation numbers carefully.** Data is synthetic. Part 1 (report targets, about 20 anomalies, a small test set): about 90 % detection and 5 % false positives. Part 2 (slow and stealthy campaigns, 100 campaigns on ten held-out seeds): 81 % of campaigns noticed at 3.3 % false positives; account sharing and time drift are the hardest (50 % and 60 %). Details and the before/after table: [ce-slow-attack-scenarios](../../docs/architecture/ce-slow-attack-scenarios.md). Real logs will behave differently.
 
-Writing scores back to the backend is implemented in `score_job.py` and waits for the backend route (SW-T33).
-
 ## Assistant
 
 `POST /internal/v1/assistant/ask` answers a question by running one of the permission-checked, read-only functions in `ce_analytics/assistant/functions.py` (CE-T19). The backend proxy sends the caller as `user: {id, role}` (`role` is `admin` or `security`, anything else is 422), and `data` in the response is always a list of rows, so the dashboard can render it as a table; totals stay in `answer`.
