@@ -1,11 +1,13 @@
 // Wires the admin resources (SW-T10) into one handler for server.js.
 import { createAccessLogHandlers, isLogId } from "./access-logs/access-logs.js";
 import { createDoorHandlers, isDoorId } from "./doors/doors.js";
+import { createDashboardHandlers } from "./dashboard.js";
 import { createAdminRouter } from "./lib/admin-router.js";
 import { createPermissionHandlers, isPermissionId } from "./permissions/permissions.js";
 
 export function createAdminRoutes({ authService, serviceTokens, pool }) {
   const routers = [
+    createAdminRouter({ authService, base: "/api/v1/dashboard/summary", handlers: createDashboardHandlers({ pool }) }),
     createAdminRouter({ authService, base: "/api/v1/doors", isId: isDoorId, handlers: createDoorHandlers({ pool }) }),
     createAdminRouter({
       authService,

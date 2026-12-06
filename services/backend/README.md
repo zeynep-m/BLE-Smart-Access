@@ -88,3 +88,10 @@ The notification endpoints are:
 - `POST /api/v1/me/notifications/read`
 
 They return the SW-T4 notification shapes and use cursor pagination. Shared or demo deployments must use HTTPS; the local development server uses plain HTTP.
+
+`GET /api/v1/dashboard/summary?from=...&to=...` requires a dashboard-admin
+token and RFC 3339 timestamps defining a half-open range of at most 48 hours.
+It returns counts of active users, active doors, currently valid active grants,
+and access-log records (including granted and denied counts) in that range.
+Records combine credential decisions and door events, not unique attempts or
+confirmed unlocks. Grant counts do not evaluate schedules or access policy.
