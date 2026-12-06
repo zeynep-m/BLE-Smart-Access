@@ -9,7 +9,7 @@ Isolation Forest scoring and restricted query assistant. **Advisory only**: noth
 | `ce_analytics/model.py` | Isolation Forest: a flag per event and risk in [0, 1] on a scale fixed at training time (0.5 = flagged) | CE-T11, CE-T14, ML task 16 |
 | `ce_analytics/evaluate.py` | detection rate, false positives, 10,000-record timing against Section 7.2; detection of slow campaigns per kind | CE-T14, ML task 18 |
 | `ce_analytics/sources.py` | contract `AccessLog` objects → analytics frame; reads `GET /api/v1/access-logs` with service-token auth and cursor paging | CE-T19 |
-| `ce_analytics/score_job.py` | scheduled job: new access logs → scores → `POST /api/v1/risk/scores` ([contract](../../contracts/api/ce-analytics-internal.md)) | ML task 16, SW-T33 |
+| `ce_analytics/score_job.py` | scheduled job: new access logs → scores → `POST /api/v1/risk/scores` ([contract](../../contracts/api/ce-analytics-internal.md)) | ML task 16, CE-T19 (uses SW-T33) |
 | `ce_analytics/sensitivity.py` | alarm budget, days to notice, training period, no RSSI, ablation, compared at equal false-positive rates ([results](../../docs/architecture/ce-ml-sensitivity.md)) | ML task 18 |
 | `ce_analytics/real_logs.py` | data check and evaluation of an `AccessLog` export (JSON or CSV, optional `label`/`scenario`) | ML task 17 |
 | `ce_analytics/assistant/` | permission-checked read-only functions (12 question types), keyword router, Gemini router, grounding check | CE-T14, CE-T15, CE-T19 |
