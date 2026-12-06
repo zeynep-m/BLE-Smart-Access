@@ -22,9 +22,14 @@ function loadAdapter(filename, imports) {
   return exports;
 }
 
-const constants = { ACCESS_SERVICE_UUID: "service-id" };
+const constants = {
+  ACCESS_SERVICE_UUID: "service-id",
+  DEVICE_STATUS_CHARACTERISTIC_UUID: "status-id",
+  CHALLENGE_CHARACTERISTIC_UUID: "challenge-id",
+};
 const { startAccessDeviceScan } = loadAdapter("scanner.ts", { "./constants": constants });
-const { readAdvertisedDoorBleId, BleProtocolError } = loadAdapter("identity.ts", { "./constants": constants });
+const { readAdvertisedDoorBleId, readDeviceStatus, readFreshChallenge, BleProtocolError } =
+  loadAdapter("identity.ts", { "./constants": constants });
 const { observeBluetoothState } = loadAdapter("permissions.ts", {
   "react-native-ble-plx": { State: { PoweredOn: "PoweredOn" } },
 });
@@ -65,6 +70,24 @@ test("scanner accepts a later valid advertisement, deduplicates it, and ignores 
   callback(null, { id: "another", manufacturerData: valid });
   assert.deepEqual(found, [42]);
   assert.equal(stopped, 1);
+});
+
+test("status and challenge reads validate the door identity and challenge payload", async () => {
+  const status = { version: 1, type: "device_status", device_ref: 3, door_ble_id: 42, state: "ready" };
+  let challenge = { version: 1, type: "challenge", challenge: "abcdefghijklmnopqrstuv" };
+  const device = {
+    readCharacteristicForService: async (service, characteristic) => {
+      assert.equal(service, "service-id");
+      const payload = characteristic === "status-id" ? status : challenge;
+      assert.ok(["status-id", "challenge-id"].includes(characteristic));
+      return { value: Buffer.from(JSON.stringify(payload)).toString("base64") };
+    },
+  };
+  assert.equal((await readDeviceStatus(device, 42)).state, "ready");
+  await assert.rejects(readDeviceStatus(device, 41), /does not match/);
+  assert.equal((await readFreshChallenge(device)).challenge, challenge.challenge);
+  challenge = { version: 1, type: "challenge", challenge: "invalid" };
+  await assert.rejects(readFreshChallenge(device), /unsupported format/);
 });
 
 test("a Bluetooth state event wins over a late initial state read", async () => {

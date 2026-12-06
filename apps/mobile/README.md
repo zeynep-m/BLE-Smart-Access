@@ -43,9 +43,15 @@ door identifier are displayed; names and identifiers are unverified and
 results may be stale after the scan. Bluetooth and scan failures are shown.
 
 The scanner filters advertisements by the shared access service UUID and
-reports each valid device once per scan. Discovery alone does not connect to a
-device, check assigned doors or access rights, or unlock a door. Unlocking
-requires the credential and firmware integration still in progress.
+reports each valid device once per scan. Selecting a result stops scanning,
+connects, discovers services, checks that the status matches the advertised
+identifier and is ready, and reads a challenge. The app does not retain that
+challenge; a future unlock flow must read a fresh one. The connection is closed
+on request, when Home loses focus, when the app backgrounds, or when Bluetooth
+becomes unavailable. Errors are displayed, and a failed disconnect can be
+retried. This does not check assigned doors or access rights, authenticate the
+device, or unlock a door. Unlocking requires credential and firmware integration
+still in progress.
 
 Access History loads the signed-in user's records from `/me/access-logs`.
 Credential decisions and door events are labeled separately; a credential grant
