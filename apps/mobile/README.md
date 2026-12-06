@@ -49,9 +49,18 @@ identifier and is ready, and reads a challenge. The app does not retain that
 challenge; a future unlock flow must read a fresh one. The connection is closed
 on request, when Home loses focus, when the app backgrounds, or when Bluetooth
 becomes unavailable. Errors are displayed, and a failed disconnect can be
-retried. This does not check assigned doors or access rights, authenticate the
+retried. Cancelling interrupts pending service discovery and reads, and requests
+native disconnection even while connecting. If cleanup cannot be confirmed,
+scanning stays blocked and the user can retry disconnecting. This does not check
+assigned doors or access rights, authenticate the
 device, or unlock a door. Unlocking requires credential and firmware integration
-still in progress. Access History remains demo data.
+still in progress.
+
+Access History loads the signed-in user's records from `/me/access-logs`.
+Credential decisions and door events are labeled separately; a credential grant
+does not confirm that a door opened. Records are paginated, and the result filter
+applies only to loaded records. Receipt-derived times are labeled as received
+times rather than access times; reconstructed door times are estimates.
 
 SW-T20 connects to a discovered device with a 5-second timeout, discovers its
 GATT services and characteristics before use, and exposes explicit cleanup for
@@ -78,6 +87,7 @@ npm run start
 npm run ios
 npm run typecheck
 npm run test:auth
+npm run test:history
 npm run test:ble
 npm run test:settings
 ```
@@ -94,8 +104,9 @@ This public URL is bundled into the app; do not put credentials or secrets in
 `EXPO_PUBLIC_*` variables.
 
 The app stores mobile refresh tokens with SecureStore, refreshes the session
-when it starts, and revokes the session through `/auth/logout` when the user
-logs out. Refresh tokens are single-use: if a refresh is interrupted or its
+when it starts or an authenticated history request receives a 401, and revokes
+the session through `/auth/logout` when the user logs out. Refresh tokens are
+single-use: if a refresh is interrupted or its
 outcome cannot be confirmed, the app clears the local session and asks the user
 to sign in again instead of retrying the token. Failures before a refresh starts
 are shown with a retry option.

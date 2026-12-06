@@ -8,7 +8,8 @@ export type DoorConnectionState = {
 
 type Dependencies<Device> = {
   pauseDiscovery: () => Promise<boolean>;
-  connect: (deviceId: string, onConnected: () => void) => Promise<Device>;
+  connect: (deviceId: string) => Promise<Device>;
+  discover: (device: Device) => Promise<Device>;
   readStatus: (device: Device, doorBleId: number) => Promise<{ state: "ready" | "busy" | "error" }>;
   readChallenge: (device: Device) => Promise<unknown>;
   watchDisconnect: (deviceId: string, callback: (error: unknown) => void) => () => void;
@@ -17,11 +18,50 @@ type Dependencies<Device> = {
   onError: (error: unknown) => void;
 };
 
+const CLEANUP_TIMEOUT_MS = 5_000;
+
+class ConnectionCancelled extends Error {}
+
+type ConnectionAttempt = {
+  result: "pending" | "connected" | "failed";
+  settled: Promise<void>;
+  cancelled: boolean;
+  needsDisconnect: boolean;
+  disconnecting: Promise<void> | null;
+};
+
+function waitForAttempt<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new ConnectionCancelled());
+    if (signal.aborted) {
+      abort();
+    } else {
+      signal.addEventListener("abort", abort, { once: true });
+    }
+    operation.then(
+      (value) => { signal.removeEventListener("abort", abort); resolve(value); },
+      (error: unknown) => { signal.removeEventListener("abort", abort); reject(error); },
+    );
+  });
+}
+
+function waitForCleanup<T>(operation: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Bluetooth cleanup timed out")), CLEANUP_TIMEOUT_MS);
+    operation.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error: unknown) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
 export function createDoorConnectionController<Device>(deps: Dependencies<Device>) {
   let state: DoorConnectionState = { status: "idle", door: null, error: null };
   let generation = 0;
   let disposed = false;
   let activeDoor: DiscoveredDoor | null = null;
+  let attemptAbort: AbortController | null = null;
+  let attempt: ConnectionAttempt | null = null;
   let unwatch: (() => void) | null = null;
   let queue = Promise.resolve();
 
@@ -35,12 +75,37 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
     unwatch = null;
     if (!activeDoor) return;
     const door = activeDoor;
-    await deps.disconnect(door.deviceId);
-    if (activeDoor === door) activeDoor = null;
+    const currentAttempt = attempt;
+    if (!currentAttempt) throw new Error("Bluetooth connection state is inconsistent");
+    const disconnect = async () => {
+      if (!currentAttempt.disconnecting) {
+        currentAttempt.disconnecting = deps.disconnect(door.deviceId).then(
+          () => {
+            currentAttempt.cancelled = true;
+            currentAttempt.needsDisconnect = false;
+            currentAttempt.disconnecting = null;
+          },
+          (error: unknown) => {
+            currentAttempt.disconnecting = null;
+            throw error;
+          },
+        );
+      }
+      await waitForCleanup(currentAttempt.disconnecting);
+    };
+    if (currentAttempt.disconnecting) await waitForCleanup(currentAttempt.disconnecting);
+    if (currentAttempt.result !== "failed" && !currentAttempt.cancelled) await disconnect();
+    if (currentAttempt.result === "pending") await waitForCleanup(currentAttempt.settled);
+    if (currentAttempt.needsDisconnect) await disconnect();
+    if (activeDoor === door) {
+      activeDoor = null;
+      attempt = null;
+    }
   };
-  const enqueue = (operation: () => Promise<void>) => {
-    queue = queue.then(operation).catch((error: unknown) => {
+  const enqueue = (operation: () => Promise<void>, recover = false) => {
+    queue = queue.then(operation, recover ? operation : undefined).catch((error: unknown) => {
       deps.onError(error);
+      if (disposed) throw error;
       publish({ status: "cleanup-error", door: activeDoor, error: "Bluetooth disconnection failed. Retry disconnecting before scanning." });
     });
     return queue;
@@ -49,6 +114,8 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
   const connect = (door: DiscoveredDoor) => {
     if (disposed || !["idle", "error"].includes(state.status)) return;
     const id = ++generation;
+    const abort = new AbortController();
+    attemptAbort = abort;
     publish({ status: "connecting", door, error: null });
     void enqueue(async () => {
       let success = false;
@@ -57,12 +124,41 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
         await cleanup();
         if (!(await deps.pauseDiscovery())) throw new Error("Bluetooth scanning could not be stopped");
         if (!current(id)) return;
-        const device = await deps.connect(door.deviceId, () => { activeDoor = door; });
+        activeDoor = door;
+        const currentAttempt: ConnectionAttempt = {
+          result: "pending",
+          settled: Promise.resolve(),
+          cancelled: false,
+          needsDisconnect: false,
+          disconnecting: null,
+        };
+        attempt = currentAttempt;
+        const connecting = Promise.resolve().then(() => {
+          if (abort.signal.aborted) throw new ConnectionCancelled();
+          return deps.connect(door.deviceId);
+        });
+        currentAttempt.settled = connecting.then(
+          () => {
+            currentAttempt.result = "connected";
+            if (abort.signal.aborted) {
+              if (currentAttempt.cancelled) currentAttempt.needsDisconnect = true;
+              void enqueue(async () => {
+                if (attempt === currentAttempt) await cleanup();
+              }, true).catch((error: unknown) => deps.onError(error));
+            }
+          },
+          () => { currentAttempt.result = "failed"; },
+        );
+        const connected = await waitForAttempt(connecting, abort.signal);
+        if (!current(id)) return;
+        const device = await waitForAttempt(deps.discover(connected), abort.signal);
         if (!current(id)) return;
         unwatch = deps.watchDisconnect(door.deviceId, (error) => {
           if (!current(id)) return;
           generation++;
+          abort.abort();
           activeDoor = null;
+          attempt = null;
           if (error) deps.onError(error);
           publish({ status: "disconnecting", door, error: null });
           void enqueue(async () => {
@@ -73,16 +169,18 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
           });
         });
         if (!current(id)) return;
-        const status = await deps.readStatus(device, door.doorBleId);
+        const status = await waitForAttempt(deps.readStatus(device, door.doorBleId), abort.signal);
         if (!current(id)) return;
         if (status.state !== "ready") throw new Error(`Door status is ${status.state}`);
-        await deps.readChallenge(device);
+        await waitForAttempt(deps.readChallenge(device), abort.signal);
         if (!current(id)) return;
         success = true;
         publish({ status: "connected", door, error: null });
       } catch (error) {
-        deps.onError(error);
-        failed = true;
+        if (!(error instanceof ConnectionCancelled)) {
+          deps.onError(error);
+          failed = true;
+        }
       } finally {
         if (!success) await cleanup();
       }
@@ -96,8 +194,10 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
     if (disposed) return queue;
     if (state.status === "idle" || state.status === "disconnecting") return queue;
     const id = ++generation;
+    attemptAbort?.abort();
     publish({ status: "disconnecting", door: state.door, error: null });
     return enqueue(async () => {
+      if (state.status === "cleanup-error") return;
       await cleanup();
       if (current(id)) publish({ status: "idle", door: null, error: null });
     });
@@ -107,6 +207,7 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
     if (disposed) return queue;
     disposed = true;
     generation++;
+    attemptAbort?.abort();
     return enqueue(cleanup);
   };
 

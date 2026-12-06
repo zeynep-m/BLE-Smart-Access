@@ -54,6 +54,36 @@ active dialog and restore it when the dialog closes.
 Door revocation sync is not yet integrated on `main`; disabling a user does not
 guarantee that an offline door immediately receives the change.
 
-Permissions, access records, role preview, and their actions remain demo data
-and are not connected to the backend. The preview selector is not an
-authorization control; the backend enforces administrator access.
+## Permission management
+
+The Access Permissions page lists non-revoked grants from `/api/v1/permissions`,
+with UUID filters and pagination. The API does not expose grant status or
+revoked history; validity dates and schedules are not proof that access will
+be granted. Administrators can create a 24/7-within-validity grant using active
+users and doors, or revoke a grant. Creation times use the browser's local time
+zone and the confirmation also shows UTC. The server may reject conflicts.
+Revocation invalidates outstanding credentials on the server; a door may not
+receive the change until it syncs. A failed or interrupted write may have
+succeeded: close the dialog and refresh before retrying.
+
+## Access records
+
+The Access Records page reads `/api/v1/access-logs` using the signed-in
+administrator's token. Filters use user and door UUIDs, a local calendar date,
+and result; records are paginated and read-only. Date filters use the backend's
+recorded time, which can be the receipt time for a recovered door event. Entries whose access time is
+unknown are labelled with their receipt time rather than presented as exact.
+Live access-log and risk changes trigger a reload of the current page. The
+stream is opened before the list is loaded; after a disconnect it reconnects
+with the current token and reloads the page to recover missed changes. While
+disconnected, the page warns that records may be out of date. The stream
+also times out and loads the current page if it does not become ready within
+15 seconds. The stream closes when leaving the page or signing out. As with the rest of the dashboard,
+session expiry requires signing in again; there is no token refresh.
+
+The dashboard opens the stream with a bearer token in the Authorization header,
+not the URL. Use HTTPS and configure proxies and access logs not to record
+authorization headers.
+
+The role preview selector is not an authorization control; the backend
+enforces administrator access.

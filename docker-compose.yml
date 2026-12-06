@@ -8,10 +8,20 @@ services:
       - "55432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql
+      # Every file in services/backend/migrations, in order, then the seed (checked by src/compose-init.test.js).
       - ./services/backend/migrations/0001_initial_schema.sql:/docker-entrypoint-initdb.d/01-initial-schema.sql:ro
       - ./services/backend/migrations/0002_notifications.sql:/docker-entrypoint-initdb.d/02-notifications.sql:ro
       - ./services/backend/migrations/0003_ble_ids_and_active_device.sql:/docker-entrypoint-initdb.d/03-ble-ids-and-active-device.sql:ro
-      - ./database/seed.sql:/docker-entrypoint-initdb.d/04-seed.sql:ro
+      - ./services/backend/migrations/0004_auth_credentials.sql:/docker-entrypoint-initdb.d/04-auth-credentials.sql:ro
+      - ./services/backend/migrations/0005_door_settings.sql:/docker-entrypoint-initdb.d/05-door-settings.sql:ro
+      - ./services/backend/migrations/0006_door_sync.sql:/docker-entrypoint-initdb.d/06-door-sync.sql:ro
+      - ./services/backend/migrations/0007_service_clients.sql:/docker-entrypoint-initdb.d/07-service-clients.sql:ro
+      - ./services/backend/migrations/0008_risk_scores.sql:/docker-entrypoint-initdb.d/08-risk-scores.sql:ro
+      - ./services/backend/migrations/0009_access_log_notify.sql:/docker-entrypoint-initdb.d/09-access-log-notify.sql:ro
+      - ./services/backend/migrations/0010_access_decisions.sql:/docker-entrypoint-initdb.d/10-access-decisions.sql:ro
+      - ./services/backend/migrations/0011_access_decision_notify.sql:/docker-entrypoint-initdb.d/11-access-decision-notify.sql:ro
+      - ./services/backend/migrations/0012_risk_scores_decisions.sql:/docker-entrypoint-initdb.d/12-risk-scores-decisions.sql:ro
+      - ./database/seed.sql:/docker-entrypoint-initdb.d/90-seed.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s

@@ -18,17 +18,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import uuid
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from .model import MODEL_VERSION, RiskModel
-from .sources import from_access_logs
+from .sources import from_access_logs, one_row_per_attempt
 
 # Reason codes the system produces (services/security/ce_security/protocol/reasons.py).
 POLICY_REASONS = {"OK", "INVALID_REQUEST", "USER_UNKNOWN", "USER_INACTIVE", "USER_REVOKED", "DOOR_UNKNOWN",
-                  "NO_PERMISSION", "OUTSIDE_SCHEDULE", "OUTSTANDING_CREDENTIAL", "DOOR_DISABLED", "POLICY_INVALID"}
+                  "NO_PERMISSION", "OUTSIDE_SCHEDULE", "OUTSTANDING_CREDENTIAL"}
 DOOR_REASONS = {"OK", "BAD_FORMAT", "TOO_FAR", "WRONG_DOOR", "STALE_CHALLENGE", "BAD_SIGNATURE", "REVOKED",
                 "REPLAYED", "RATE_LIMITED", "OFFLINE_NOT_ALLOWED"}
 KNOWN_REASONS = POLICY_REASONS | DOOR_REASONS
@@ -55,8 +56,8 @@ def load_export(path: Path) -> list[dict]:
 
 def frame_to_access_logs(df: pd.DataFrame) -> list[dict]:
     """The analytics frame (e.g. synthetic logs) as AccessLog objects, the way the backend serves them:
-    ids `door-<n>-<seq>`, upper-case decisions, ISO times with Z. Keeps `label` and `anomaly_type`
-    (as `scenario`) when present. Used to test this pipeline before real exports exist."""
+    ids `evt-<uuid>` (a uuid5 per door and seq, like the backend's), upper-case decisions, ISO times
+    with Z. Keeps `label` and `anomaly_type` (as `scenario`) when present. Used to test this pipeline before real exports exist."""
     t = pd.to_datetime(df["time"], utc=True)
     door_no = {d: i + 1 for i, d in enumerate(sorted(df["door_id"].astype(str).unique()))}
     seq: dict[str, int] = {}
@@ -65,7 +66,7 @@ def frame_to_access_logs(df: pd.DataFrame) -> list[dict]:
         door = str(r["door_id"])
         seq[door] = seq.get(door, 0) + 1
         user = r.get("user_id")
-        rec = {"id": f"door-{door_no[door]}-{seq[door]}",
+        rec = {"id": f"evt-{uuid.uuid5(uuid.NAMESPACE_URL, f'door-{door_no[door]}:{seq[door]}')}",
                "occurredAt": when.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                "receivedAt": (when + pd.Timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                "userId": None if user is None or (isinstance(user, float) and np.isnan(user)) else str(user),
@@ -140,6 +141,10 @@ def check(rows: list[dict]) -> dict:
     days = max(span, 1.0)
     if len(per_user) and (per_user / days).median() < 0.3:
         notes.append(f"users have few events (median {(per_user / days).median():.2f} a day): habits are hard to learn")
+    issued = int(((col("source") == "issuance") & (decisions == "GRANTED")).sum())
+    if issued:
+        notes.append(f"{issued} granted credential decisions (source issuance) are left out of the evaluation: "
+                     "the door event of the same attempt is scored instead")
     if "label" in raw.columns:
         lab = pd.to_numeric(col("label"), errors="coerce")
         notes.append(f"labels present: {int(lab.sum())} attack records ({lab.mean():.1%})")
@@ -151,7 +156,7 @@ def check(rows: list[dict]) -> dict:
 
 def evaluate(rows: list[dict], test_days: int = 7) -> dict:
     """Train on all but the last `test_days`, score those. Metrics when labels are present."""
-    frame = from_access_logs(rows)
+    frame = one_row_per_attempt(from_access_logs(rows))
     labels = {str(r["id"]): r for r in rows}
     t = pd.to_datetime(frame["time"], utc=True)
     split = t.max().normalize() - pd.Timedelta(days=test_days - 1)

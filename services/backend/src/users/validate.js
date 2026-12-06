@@ -1,4 +1,5 @@
 import { validationFailed } from "../auth/errors.js";
+import { isTimestamp } from "../lib/query.js";
 
 export const ROLES = ["admin", "user"];
 export const STATUSES = ["active", "disabled"];
@@ -90,7 +91,7 @@ export const encodeCursor = (user) =>
 export function decodeCursor(text) {
   try {
     const { c, i } = JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
-    if (typeof c !== "string" || Number.isNaN(Date.parse(c)) || !isUuid(i)) return null;
+    if (!isTimestamp(c) || !isUuid(i)) return null;
     return { createdAt: c, id: i };
   } catch {
     return null;

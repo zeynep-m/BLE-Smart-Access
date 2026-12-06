@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { PropsWithChildren } from "react";
 import {
   AuthApiError,
@@ -6,9 +6,11 @@ import {
   login,
   logout,
   refreshAuthSession,
+  getApiBaseUrl,
 } from "./login";
 import type { AuthenticatedUser } from "./login";
 import { createSessionManager } from "./session";
+import { createAuthenticatedRequests } from "./authenticated-request";
 import {
   clearAuthTokens,
   clearRefreshInProgress,
@@ -26,6 +28,7 @@ type AuthContextValue = {
   retryRestore: () => void;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
+  authenticatedGet: (path: string, signal?: AbortSignal) => Promise<Response>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -50,6 +53,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [isRestoring, setIsRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+  const requests = useRef(createAuthenticatedRequests({
+    getTokens: getAuthTokens,
+    refresh: sessionManager.refresh,
+    signedOut: (message) => {
+      setSessionMessage(message);
+      setUser(null);
+    },
+  })).current;
 
   const restoreSession = useCallback(async () => {
     setIsRestoring(true);
@@ -76,28 +87,20 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [restoreSession]);
 
   const signIn = useCallback(async (email: string, password: string) => {
-    const authenticatedUser = await login(email, password);
-    setRestoreError(null);
-    setSessionMessage(null);
-    setUser(authenticatedUser);
-  }, []);
+    requests.invalidate();
+    await requests.exclusive(async () => {
+      const authenticatedUser = await login(email, password);
+      setRestoreError(null);
+      setSessionMessage(null);
+      setUser(authenticatedUser);
+    });
+  }, [requests]);
 
   const signOut = useCallback(async () => {
-    const tokens = await getAuthTokens();
-    if (!tokens) {
-      setUser(null);
-      return;
-    }
-
-    try {
-      await logout(tokens.accessToken);
-    } catch (error) {
-      if (!(error instanceof AuthApiError && error.status === 401)) {
-        throw error;
-      }
-
-      const result = await sessionManager.refresh(tokens.refreshToken);
-      if (result.kind === "signed-out") {
+    requests.invalidate();
+    await requests.exclusive(async () => {
+      const tokens = await getAuthTokens();
+      if (!tokens) {
         setSessionMessage(
           "Local session cleared, but server logout could not be confirmed. Please sign in again.",
         );
@@ -105,12 +108,40 @@ export function AuthProvider({ children }: PropsWithChildren) {
         return;
       }
 
-      await logout(result.session.accessToken);
-    }
+      try {
+        await logout(tokens.accessToken);
+      } catch (error) {
+        if (!(error instanceof AuthApiError && error.status === 401)) {
+          throw error;
+        }
 
-    await clearAuthTokens();
-    setUser(null);
-  }, []);
+        const result = await sessionManager.refresh(tokens.refreshToken);
+        if (result.kind === "signed-out") {
+          setSessionMessage(
+            "Local session cleared, but server logout could not be confirmed. Please sign in again.",
+          );
+          setUser(null);
+          return;
+        }
+
+        await logout(result.session.accessToken);
+      }
+
+      await clearAuthTokens();
+      setUser(null);
+    });
+  }, [requests]);
+
+  const authenticatedGet = useCallback((path: string, signal?: AbortSignal) => {
+    const url = `${getApiBaseUrl()}${path}`;
+    return requests.request(
+      (accessToken) => fetch(url, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal,
+      }),
+      signal,
+    );
+  }, [requests]);
 
   return (
     <AuthContext.Provider
@@ -122,6 +153,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         retryRestore: () => void restoreSession(),
         signIn,
         signOut,
+        authenticatedGet,
       }}
     >
       {children}

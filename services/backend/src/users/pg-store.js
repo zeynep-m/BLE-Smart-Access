@@ -111,6 +111,12 @@ export function createPgUserStore(pool) {
             "UPDATE credential_issuances SET credential_status = 'revoked' WHERE user_id = $1 AND credential_status = 'issued'",
             [id],
           );
+          // Doors where this user has a grant get a new revocation-list version (contracts/credentials).
+          await client.query(
+            `UPDATE door_devices SET policy_version = policy_version + 1
+             WHERE device_status = 'active' AND door_id IN (SELECT door_id FROM access_grants WHERE user_id = $1)`,
+            [id],
+          );
         }
         await writeAudit(client, { ...auditInfo, entityId: id });
         return toUserRow(rows[0]);

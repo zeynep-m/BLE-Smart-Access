@@ -4,11 +4,16 @@ on:
   pull_request:
     paths:
       - "services/backend/**"
+      - "services/security/**"
+      - "services/analytics-assistant/**"
+      - "contracts/api/openapi.yaml"
       - ".github/workflows/backend.yml"
   push:
     branches: [main]
     paths:
       - "services/backend/**"
+      - "services/security/**"
+      - "services/analytics-assistant/**"
       - ".github/workflows/backend.yml"
 
 permissions:
@@ -37,12 +42,46 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/ble_access
       PGPASSWORD: postgres
+      # The real CE security service (services/security) in development mode, for the *.ce.test.js files.
+      CE_TEST_URL: http://localhost:8100
+      # Python with services/security's requirements (installed below) for door.e2e.ce.test.js (CE DoorSimulator).
+      CE_DOOR_SIM_PYTHON: python
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Start the CE security service (development keys)
+        working-directory: services/security
+        env:
+          CE_DEV_MODE: "1"
+        run: |
+          pip install -r requirements.txt
+          nohup python -m uvicorn ce_security.api.app:app --port 8100 > "$RUNNER_TEMP/ce-security.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:8100/healthz && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/ce-security.log"; exit 1
+
+      # CE's analytics code (services/analytics-assistant) for the *.ce.test.js files that run it against a test
+      # backend (score_job in power-cut.e2e.ce.test.js, the assistant service in assistant.ce.test.js).
+      # Own virtualenv so its packages do not clash with the security service.
+      - name: Install the CE assistant service
+        working-directory: services/analytics-assistant
+        run: |
+          python -m venv "$RUNNER_TEMP/assistant-venv"
+          "$RUNNER_TEMP/assistant-venv/bin/pip" install -r requirements.txt
+          echo "CE_ASSISTANT_PYTHON=$RUNNER_TEMP/assistant-venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Validate openapi.yaml
+        working-directory: .
+        run: |
+          pip install openapi-spec-validator
+          openapi-spec-validator contracts/api/openapi.yaml
 
       - name: Install dependencies
         run: if [ -f package-lock.json ]; then npm ci; else npm install; fi

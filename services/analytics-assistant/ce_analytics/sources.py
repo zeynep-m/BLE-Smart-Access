@@ -4,9 +4,9 @@ The report (Section 3.2) has the risk component read events through the
 backend REST API, never from PostgreSQL directly. The backend's route is
 `GET /api/v1/access-logs` (contracts/api/openapi.yaml, `AccessLog`); this
 module converts those objects into the internal analytics frame, one row per
-door event:
+log entry:
 
-    event_id   str                  AccessLog.id (`dec-<n>` issuance decision, `door-<bleId>-<seq>` door event)
+    event_id   str                  AccessLog.id, opaque (`evt-<uuid>` door event, `dec-<n>` issuance decision)
     time       datetime (UTC)       AccessLog.occurredAt, or receivedAt when the door could not tell (null)
     user_id    str | None           AccessLog.userId
     door_id    str | None           AccessLog.doorId
@@ -14,6 +14,9 @@ door event:
     reason     str                  AccessLog.reasonCode
     rssi       float | None         AccessLog.rssi
     source     "issuance"|"device"  AccessLog.source
+    time_source str                 AccessLog.timeSource: "device_uptime" (exact), "server_receipt" (door
+                                    record from before a power cut: `time` is the upload time, not the
+                                    access time, so features.py ignores its time of day), "server_clock"
 
 Risk scores travel the other way too: `score_job` writes them to the backend,
 which returns each one as `AccessLog.riskScore` (0-1, same scale as
@@ -36,7 +39,7 @@ from typing import Callable, Protocol
 
 import pandas as pd
 
-COLUMNS = ["event_id", "time", "user_id", "door_id", "event", "reason", "rssi", "source"]
+COLUMNS = ["event_id", "time", "user_id", "door_id", "event", "reason", "rssi", "source", "time_source"]
 PAGE_LIMIT = 200                      # contract: Limit parameter, maximum 200
 MAX_PAGES = 5_000                     # stops a backend that never ends its cursor
 
@@ -61,6 +64,8 @@ def from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame:
             "event_id": str(r["id"]), "time": when, "user_id": r.get("userId"), "door_id": r.get("doorId"),
             "event": str(r["decision"]).upper(), "reason": r.get("reasonCode") or "", "rssi": r.get("rssi"),
             "source": r.get("source", "device"),
+            # Older backends send no timeSource: their times count as exact.
+            "time_source": r.get("timeSource") or ("server_receipt" if r.get("occurredAt") is None else "device_uptime"),
         })
     df = pd.DataFrame(out, columns=COLUMNS)
     if df.empty:
@@ -68,6 +73,26 @@ def from_access_logs(rows: list[dict] | pd.DataFrame) -> pd.DataFrame:
     df["time"] = pd.to_datetime(df["time"], utc=True, format="ISO8601")
     df["rssi"] = pd.to_numeric(df["rssi"], errors="coerce")
     return df.reset_index(drop=True)
+
+
+def one_row_per_attempt(df: pd.DataFrame) -> pd.DataFrame:
+    """The frame the risk model learns from: one row per access attempt.
+
+    With SW-T13 (PR #61) `GET /access-logs` lists credential decisions (`source: issuance`) next
+    to door events (`source: device`). A granted decision is followed by the door's own event for
+    the same attempt, so the model would count that attempt twice; a denied one never reaches the
+    door. Keep the door events and the denied decisions, as in the synthetic logs the model was
+    tuned on. The assistant still sees every row.
+
+    A decision's rssi is what the phone measured (client_rssi), a door event's what the door measured;
+    the two scales may differ, so decisions keep no rssi and the model uses its default for them
+    (review of PR #81)."""
+    if df.empty or "source" not in df.columns:
+        return df
+    issuance = df["source"] == "issuance"
+    out = df[~(issuance & (df["event"] == "GRANTED"))].copy()
+    out.loc[out["source"] == "issuance", "rssi"] = float("nan")
+    return out.reset_index(drop=True)
 
 
 RISK_COLUMNS = ["event_id", "risk", "flagged", "risk_label"]

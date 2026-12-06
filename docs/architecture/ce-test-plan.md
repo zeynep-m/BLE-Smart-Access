@@ -23,7 +23,7 @@
 | 10,000 records scored < 30 s | `python -m ce_analytics.evaluate` | ✅ (~0.4 s) |
 | No unsupported or fabricated answers | `services/analytics-assistant/tests` | ✅ |
 | Sensitivity: alarm budget, days to notice, training period, ablation (ML task 18) | `python -m ce_analytics.sensitivity`, [results](ce-ml-sensitivity.md) | ✅ synthetic · repeat on real logs |
-| Scores written to the backend (ML task 16) | `tests/test_score_job.py` (fake backend: token, paging, batches, rejected ids, retries) | ✅ against the agreed contract · ⏳ against the real backend (SW-T33) |
+| Scores written to the backend (ML task 16) | `tests/test_score_job.py` (fake backend: token, paging, batches, rejected ids, retries); `services/backend/src/risk/power-cut.e2e.ce.test.js` (real backend, CE service and score_job, backend CI); [manual run](ce-score-job-backend-run.md) | ✅ against the real backend (6 Dec: 4,187 scores stored, 0 rejected) · permanent schedule open |
 | Model on exported, real-format logs (ML task 17) | `python -m ce_analytics.real_logs <export>`, `tests/test_real_logs.py` | ⏳ waiting for the SW export (simulator + backend, labelled) |
 
 ## Run everything (from the repository root)
@@ -31,7 +31,7 @@
 ```sh
 pip install -r services/security/requirements-dev.txt -r services/analytics-assistant/requirements.txt
 python -m pytest services/security/tests                 # 119 unit tests (incl. 17 MitM, credential ID mapping)
-python -m pytest services/analytics-assistant/tests      # 86 tests
+python -m pytest services/analytics-assistant/tests      # 95 tests
 python -m pytest tests/integration/ce_access_flow        # 13 end-to-end tests (incl. validation against contracts/api/openapi.yaml)
 python services/security/tools/gen_test_vectors.py && make -C firmware/esp32-c3/host_test
 python tests/integration/ce_access_flow/demo.py

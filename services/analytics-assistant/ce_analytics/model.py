@@ -45,6 +45,14 @@ def calibrate(raw: np.ndarray, anchors: tuple[float, float, float]) -> np.ndarra
     return np.clip(np.where(raw < thr, lower, upper), 0.0, 1.0)
 
 
+def check_alarm_share(share: float) -> float:
+    """An alarm share (contamination) must be a fraction of events, 0 < share < 0.5."""
+    share = float(share)
+    if not 0.0 < share < 0.5:
+        raise ValueError(f"alarm share must be between 0 and 0.5, got {share}")
+    return share
+
+
 def label_for(risk: float) -> str:
     return "anomalous" if risk >= ANOMALOUS else "suspicious" if risk >= SUSPICIOUS else "normal"
 
@@ -67,16 +75,35 @@ class RiskModel:
         raw = -self.forest.score_samples(z)
         thr = -self.forest.offset_                           # predict() flags raw > thr
         self.anchors = (float(np.median(raw)), float(thr), float(max(np.quantile(raw, ANOMALOUS_QUANTILE), thr + 1e-6)))
+        self.training_raw = np.sort(raw)                    # for per-door alarm shares (score(door_alarm_share=...))
         return self
 
-    def score(self, logs: pd.DataFrame, history: pd.DataFrame | None = None) -> pd.DataFrame:
+    def anchors_for(self, share: float) -> tuple[float, float, float]:
+        """Calibration anchors for another alarm share: its threshold (the training quantile that flags
+        `share` of the training events) maps to 0.5, so risk >= 0.5 still means "flagged" at that door."""
+        med, _, top = self.anchors
+        thr = float(np.quantile(self.training_raw, 1 - check_alarm_share(share)))
+        return med, thr, max(top, thr + 1e-6)
+
+    def score(self, logs: pd.DataFrame, history: pd.DataFrame | None = None,
+              door_alarm_share: dict[str, float] | None = None) -> pd.DataFrame:
         """Returns one row per event: risk in [0, 1] (higher = more unusual) and a flag.
-        `history` (default: the training window) is context for habits and multi-day patterns."""
+        `history` (default: the training window) is context for habits and multi-day patterns.
+        `door_alarm_share`: door id -> alarm share for doors that should raise more (or fewer) alarms
+        than `contamination`, e.g. {"<server-room door id>": 0.08}. At those doors risk is calibrated
+        to that share, so risk >= 0.5 still means flagged; other doors are unchanged."""
         f = build_features(logs, self.history if history is None else history)
         z = self.scaler.transform(f[list(self.features)].to_numpy())
         raw = -self.forest.score_samples(z)                 # higher = more anomalous
         flagged = self.forest.predict(z) == -1
         risk = calibrate(raw, self.anchors)
+        doors = logs.loc[f.index, "door_id"].astype(str).to_numpy()
+        for door, share in (door_alarm_share or {}).items():
+            at = doors == str(door)
+            if at.any():
+                anchors = self.anchors_for(share)
+                flagged[at] = raw[at] > anchors[1]
+                risk[at] = calibrate(raw[at], anchors)
         absz = np.abs(z)
         order = np.argsort(-absz, axis=1)[:, :3]
         factors = []

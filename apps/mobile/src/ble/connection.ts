@@ -5,13 +5,10 @@ export const BLE_CONNECTION_TIMEOUT_MS = 5_000;
 export async function connectToAccessDevice(
   manager: BleManager,
   deviceId: string,
-  onConnected: () => void,
 ): Promise<Device> {
-  const device = await manager.connectToDevice(deviceId, {
+  return manager.connectToDevice(deviceId, {
     timeout: BLE_CONNECTION_TIMEOUT_MS,
   });
-  onConnected();
-  return device.discoverAllServicesAndCharacteristics();
 }
 
 export async function disconnectAccessDevice(
