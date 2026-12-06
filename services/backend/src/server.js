@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { createAuth } from "./auth/index.js";
 import { createPgAuthStore } from "./auth/pg-store.js";
+import { createPgServiceClientStore } from "./auth/service-clients.js";
 import { createAdminRoutes } from "./admin-routes.js";
 import { createDeviceRoutes } from "./device/device-routes.js";
 import { createPgUserStore } from "./users/pg-store.js";
@@ -25,9 +26,13 @@ const pool = new Pool({
   password: process.env.POSTGRES_PASSWORD,
 });
 // SW-T11: login/refresh/logout/me + RS256 access tokens (SW-T6). Uses the same pool.
-const { authService, handleAuthRoute } = createAuth({ store: createPgAuthStore(pool) });
+// SW-T33: service tokens for CE services (service_clients, migration 0007).
+const { authService, serviceTokens, handleAuthRoute } = createAuth({
+  store: createPgAuthStore(pool),
+  serviceStore: createPgServiceClientStore(pool),
+});
 // SW-T10: admin user management, doors, permissions, access logs.
-const handleAdminRoute = createAdminRoutes({ authService, pool });
+const handleAdminRoute = createAdminRoutes({ authService, serviceTokens, pool });
 const handleDeviceRoute = createDeviceRoutes({ pool });
 const handleUserRoute = createUserRoutes({
   authService,
