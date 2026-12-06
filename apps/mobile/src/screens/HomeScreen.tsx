@@ -24,15 +24,16 @@ function bluetoothMessage(state: State): { title: string; detail: string } {
 }
 
 export function HomeScreen({ navigation, route }: Props) {
-  const { bluetoothState, bluetoothError, discovery, scanAgain } = useDoorDiscovery();
+  const { bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain } = useDoorDiscovery();
   const bluetooth = bluetoothMessage(bluetoothState);
   const ready = bluetoothState === State.PoweredOn && !bluetoothError;
+  const canScan = connection.status === "idle" || connection.status === "error";
   const status = bluetoothError ?? (!ready ? bluetooth.detail :
     discovery.error ?? (discovery.status === "scanning"
       ? "Searching for access devices…"
       : discovery.status === "complete"
         ? discovery.doors.length ? "Scan complete." : "No compatible devices found in this scan."
-        : "Preparing to scan…"));
+        : canScan ? "Preparing to scan…" : "Scanning paused while connected."));
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -51,8 +52,28 @@ export function HomeScreen({ navigation, route }: Props) {
 
       <View style={styles.notice}>
         <Text style={styles.noticeTitle}>Door unlocking is not connected yet</Text>
-        <Text style={styles.noticeText}>Discovery does not verify access or open a door.</Text>
+        <Text style={styles.noticeText}>Connecting does not verify access or open a door.</Text>
       </View>
+
+      {connection.status !== "idle" && (
+        <View style={styles.connectionCard} accessibilityLiveRegion="polite">
+          <Text style={styles.connectionTitle}>
+            {connection.status === "connecting" ? `Connecting to door ${connection.door?.doorBleId}…` :
+              connection.status === "connected" ? `Connected to door ${connection.door?.doorBleId}` :
+              connection.status === "disconnecting" ? "Disconnecting…" : "Connection failed"}
+          </Text>
+          <Text style={styles.connectionDetail}>
+            {connection.error ?? (connection.status === "connected"
+              ? "Device status checked and challenge read. Unlocking is not available."
+              : "Please wait.")}
+          </Text>
+          {(connection.status === "connecting" || connection.status === "connected" || connection.status === "cleanup-error") && (
+            <Pressable onPress={disconnectDoor} accessibilityRole="button" style={styles.scanButton}>
+              <Text style={styles.scanButtonText}>{connection.status === "connecting" ? "Cancel" : connection.status === "cleanup-error" ? "Retry disconnect" : "Disconnect"}</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
 
       <View style={styles.scanArea}>
         <View style={[styles.scanRing, ready && styles.scanRingReady]}>
@@ -60,7 +81,7 @@ export function HomeScreen({ navigation, route }: Props) {
           <Text style={styles.scanLabel}>{ready ? "Door discovery" : bluetooth.title}</Text>
         </View>
         <Text style={styles.scanStatus} accessibilityLiveRegion="polite">{status}</Text>
-        {ready && discovery.status !== "scanning" && (
+        {ready && canScan && discovery.status !== "scanning" && (
           <Pressable accessibilityRole="button" onPress={scanAgain} style={styles.scanButton}>
             <Text style={styles.scanButtonText}>Scan again</Text>
           </Pressable>
@@ -75,13 +96,17 @@ export function HomeScreen({ navigation, route }: Props) {
         Results are from the current or last scan and may no longer be nearby. Advertised identifiers and names are not proof of identity or authorization.
       </Text>
       {discovery.doors.map((door) => (
-        <View key={door.deviceId} style={styles.doorCard}>
+        <Pressable key={door.deviceId} style={styles.doorCard} onPress={() => connectDoor(door)}
+          disabled={!ready || !canScan} accessibilityRole="button"
+          accessibilityLabel={`Connect to door ${door.doorBleId}`}
+          accessibilityState={{ disabled: !ready || !canScan }}>
           <View style={styles.doorIcon}><Text style={styles.doorIconText}>▢</Text></View>
           <View style={styles.doorCardText}>
             <Text style={styles.doorCardName}>Door {door.doorBleId}</Text>
             {door.name && <Text style={styles.doorCardDetail} numberOfLines={1}>{door.name}</Text>}
+            <Text style={styles.doorCardDetail}>Tap to connect</Text>
           </View>
-        </View>
+        </Pressable>
       ))}
 
       <Pressable onPress={() => navigation.navigate("AccessHistory")} style={styles.howLink} accessibilityRole="button">
@@ -107,6 +132,9 @@ const styles = StyleSheet.create({
   notice: { borderRadius: 14, borderWidth: 1, borderColor: "#6B5325", backgroundColor: "#2A2415", marginTop: 18, padding: 14 },
   noticeTitle: { color: "#FBBF24", fontSize: 13, fontWeight: "800" },
   noticeText: { color: "#D1D5DB", fontSize: 12, marginTop: 5 },
+  connectionCard: { borderRadius: 14, borderWidth: 1, borderColor: "#4C3D76", backgroundColor: "#181423", marginTop: 16, padding: 14 },
+  connectionTitle: { color: "#E5E7EB", fontSize: 14, fontWeight: "800" },
+  connectionDetail: { color: "#D1D5DB", fontSize: 12, marginTop: 5 },
   scanArea: { alignItems: "center", paddingVertical: 24 },
   scanRing: { width: 200, height: 200, borderRadius: 100, borderWidth: 4, borderColor: "#9CA3AF", alignItems: "center", justifyContent: "center", backgroundColor: "#181423", padding: 18 },
   scanRingReady: { borderColor: "#22D3EE" },
