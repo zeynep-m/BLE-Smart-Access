@@ -19,7 +19,7 @@ function sendTokens(response, result, client, setCookie = client === "dashboard"
 }
 
 // Returns true when the request was an auth route (handled), false otherwise.
-export function createAuthRoutes({ authService, keys }) {
+export function createAuthRoutes({ authService, serviceTokens, keys }) {
   const routes = {
     "GET /.well-known/jwks.json": async (request, response) => {
       sendJson(response, 200, keys.jwks(), { "cache-control": "public, max-age=600" });
@@ -47,6 +47,12 @@ export function createAuthRoutes({ authService, keys }) {
       await authService.logout(auth);
       const headers = auth.claims.client === "dashboard" ? { "set-cookie": clearCookie() } : {};
       sendJson(response, 204, undefined, headers);
+    },
+
+    // SW-T33: client credentials for CE services (ce-risk, ce-assistant, ce-policy-engine).
+    "POST /api/v1/auth/service-token": async (request, response) => {
+      if (!serviceTokens) return sendJson(response, 404, { error: { code: "NOT_FOUND", message: "Route not found" } });
+      sendJson(response, 200, await serviceTokens.issue(await readJson(request), { source: request.socket.remoteAddress }));
     },
 
     "GET /api/v1/auth/me": async (request, response) => {

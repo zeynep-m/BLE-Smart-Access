@@ -3,7 +3,7 @@
 //   $env:TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/ble_access"; npm test
 // Without TEST_DATABASE_URL these tests are skipped.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 import { createAdminRoutes } from "./admin-routes.js";
@@ -16,6 +16,26 @@ import { createUserService } from "./users/service.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const PASSWORD = "correct horse battery";
+const MASTER_KEY = Buffer.alloc(32, 0x42);
+const expectedDoorKey = (bleId) => createHmac("sha256", MASTER_KEY).update(`ce-door-key/v1/${bleId}`).digest("hex");
+
+// Stand-in for the CE security service's POST /internal/v1/doors/key (contracts/api/ce-security-internal.md).
+function startFakeCe() {
+  const state = { down: false, calls: 0 };
+  const server = createServer(async (request, response) => {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    state.calls += 1;
+    if (state.down || request.headers["x-internal-token"] !== "test-internal") {
+      response.writeHead(state.down ? 500 : 401).end();
+      return;
+    }
+    const { door_ble_id: bleId } = JSON.parse(raw);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ door_ble_id: bleId, key_id: "ce-door-key/v1", door_key: expectedDoorKey(bleId) }));
+  });
+  return { server, state };
+}
 
 describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TEST_DATABASE_URL is not set" }, () => {
   let pool;
@@ -23,6 +43,8 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
   let baseUrl;
   let token;
   let userToken;
+  let fakeCe;
+  const savedEnv = { url: process.env.CE_SECURITY_URL, token: process.env.CE_INTERNAL_TOKEN };
   const tag = randomUUID().slice(0, 8);
   const adminId = randomUUID();
   const memberId = randomUUID();
@@ -43,6 +65,11 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
   }
 
   before(async () => {
+    fakeCe = startFakeCe();
+    await new Promise((resolve) => fakeCe.server.listen(0, resolve));
+    // The door handlers use the default CE client, which reads these variables.
+    process.env.CE_SECURITY_URL = `http://localhost:${fakeCe.server.address().port}`;
+    process.env.CE_INTERNAL_TOKEN = "test-internal";
     const { default: pg } = await import("pg");
     pool = new pg.Pool({ connectionString: url });
     const hash = await hashPassword(PASSWORD);
@@ -79,6 +106,11 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
     await pool.query("DELETE FROM refresh_tokens WHERE user_id = ANY($1)", [[adminId, memberId]]);
     await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [[adminId, memberId, ...extraUserIds]]);
     server.close();
+    fakeCe.server.close();
+    for (const [key, value] of [["CE_SECURITY_URL", savedEnv.url], ["CE_INTERNAL_TOKEN", savedEnv.token]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await pool.end();
   });
 
@@ -107,7 +139,27 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
           failMode: "fail_secure", status: "active", online: false },
       );
       assert.equal(typeof door.bleId, "number");
-      assert.equal(door.doorKey, undefined, "door keys are provisioned by the CE service, not the backend");
+      // Credential v1: the door key comes from CE for this bleId, is shown once and never stored.
+      assert.equal(door.doorKey, expectedDoorKey(door.bleId));
+      const stored = await pool.query(
+        "SELECT to_jsonb(dev) AS row FROM door_devices dev WHERE door_id = $1", [door.id],
+      );
+      assert.equal(stored.rows[0].row.key_id, "ce-door-key/v1");
+      assert.ok(!JSON.stringify(stored.rows[0].row).includes(door.doorKey), "the key itself is not stored");
+      const again = await call("GET", `/api/v1/doors/${door.id}`);
+      assert.equal(again.body.doorKey, undefined, "never returned again");
+    });
+
+    test("without the CE service no door is created (503)", async () => {
+      fakeCe.state.down = true;
+      try {
+        const res = await call("POST", "/api/v1/doors", { body: { name: `No key ${tag}`, deviceId: deviceRef(9) } });
+        assert.equal(res.status, 503);
+      } finally {
+        fakeCe.state.down = false;
+      }
+      const { rows } = await pool.query("SELECT 1 FROM doors WHERE display_name = $1", [`No key ${tag}`]);
+      assert.equal(rows.length, 0, "rolled back");
     });
 
     test("same device twice gives 409; invalid body gives 400 with all fields", async () => {

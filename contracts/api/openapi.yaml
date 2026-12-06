@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BLE Smart Access System - Backend REST API
-  version: 0.3.3-draft
+  version: 0.3.5-draft
   summary: SW-T4 deliverable. REST API contract and JSON payload schemas for the Node.js/Express backend.
   description: |
     Contract between the Node.js backend and its clients: the React Native iOS app,
@@ -24,15 +24,64 @@ info:
       and `DoorUpdate` accepts `deviceId` to replace the device.
     - Local server is plain `http://localhost:3000`; HTTPS applies to shared/demo servers.
 
-    Changes in 0.3.3 (review of PR #36, admin endpoints):
-    - Door event log ids are `evt-<eventId>` (the `access_events.event_id` UUID, CE's
+    Changes in 0.3.5 (access logs show credential decisions):
+    - `GET /access-logs`, `GET /access-logs/{logId}` and the live stream include `source: issuance` entries
+      (`dec-<n>`, one per `POST /access/credentials` decision) next to door events. Issuance entries have no `seq`
+      and never need a review; `doorId` is null when the door was unknown.
+    - Review of PR #61: `POST /risk/scores` accepts `dec-<n>` as well as `evt-<eventId>`, so issuance entries carry
+      a `riskScore` once CE scores them (`minRiskScore` and `GET /risk/scores` include them).
+    - Review of PR #61: an unknown door `bleId` is answered `DOOR_UNKNOWN` (as for an unknown UUID).
+    - Second review of PR #61: a GRANTED credential from CE that has already expired, or whose blob issuedAt/TTL
+      differ from `issuedAt`/`expiresAt`, is never stored or sent (`503`, CE is not trusted on it).
+    - `CredentialRequest.deviceChallenge` comes from the challenge characteristic (ADR-0004), not the advertisement.
+    - `GET /me/access-logs` is implemented: the caller's own entries, both sources; `riskScore` and `reviewedBy` are null.
+
+    Changes in 0.3.4 (SW-T13, `POST /access/credentials` as implemented):
+    - `doorId` is the door UUID or the u32 `bleId` the door advertises. Unknown fields are a 400.
+    - Mobile tokens only: a dashboard session gets 403 (`Error`, not `CredentialDenied`). 20 requests a minute per user (429).
+    - An unknown door is `403 DOOR_UNKNOWN` from CE, not 404. Any CE problem, including a GRANTED reply without a valid
+      credential, is 503; the backend never grants on its own.
+    - Every decision is stored in `access_decisions` (migration 0010); showing them in `GET /access-logs` as
+      `source: issuance` follows in a later PR.
+
+    Changes in 0.3.3 (device routes as implemented in SW-T35, CE-T7 credential v1, contracts/offline-sync):
+    - `GET /doors/{bleDoorId}/revocations` and `POST /doors/{bleDoorId}/logs` keep the door's `bleId` (the door
+      UUID is accepted too). Revocations need `?nonce=<32 hex>` from the door.
+    - The revocation fetch is signed by the door (`X-CE-Tag`, label `ce-revreq/v1`, OQ-8); a missing or wrong
+      tag gets 401 and nothing is signed. The list carries the door's nonce and its `config`.
+    - The log ack is signed for the door (`X-CE-Tag` on the response, label `ce-logack/v1`, OQ-13).
+    - Device bodies stay in the CE format byte for byte (`RevocationListMessage`, `LogBatch`), because the MAC
+      covers the exact bytes. Revocation requests are rate limited per door (429).
+    - `POST /doors` returns `doorKey` from the CE security service (`/internal/v1/doors/key`); without CE the
+      door is not created (503).
+    - `Door.offlineMode` (`doors.offline_mode`) is the single source of the per-door offline policy;
+      CE's `allow` / `deny` = API `enabled` / `disabled`.
+    - `503 ServiceUnavailable` when the CE security service is unreachable (the door retries).
+    - Review of PR #38: revocation lists cover the last 10 minutes (not 24 hours), leave out re-granted active
+      users, and are never cut: more than 256 users is `503 REVOCATION_LIST_TOO_LARGE`.
+    - Second review of PR #38: a re-granted user stays on the list for 90 s after the revoke (old credentials
+      live up to 60 s); over 256 users only entries older than 90 s may be left out, else 503.
+    - Review of PR #36: door event log ids are `evt-<eventId>` (the `access_events.event_id` UUID, CE's
       uuid5("<device_id>:<seq>")) instead of `door-<bleDoorId>-<seq>`, which repeats after a device
       replacement restarts the sequence. Treat log ids as opaque strings; the door's own counter stays in `seq`.
-    - `Schedule` is stored exactly as sent and read by the CE policy engine in this shape; `endTime` before
-      `startTime` is an overnight window, `startTime` equal to `endTime` is rejected (omit the schedule for 24/7).
-    - `PATCH /permissions/{id}` that narrows a permission (later `validFrom`, earlier or new `validUntil`, or a
-      schedule that is not 24/7 any more) revokes the user's open credentials for that door and bumps the door's
-      policy version, like a revoke. Widening changes leave them alone.
+    - Review of PR #36: `Schedule` is stored exactly as sent and read by the CE policy engine in this shape;
+      `endTime` before `startTime` is an overnight window, `startTime` equal to `endTime` is rejected.
+    - Review of PR #36: `PATCH /permissions/{id}` that narrows a permission (later `validFrom`, earlier or new
+      `validUntil`, or a schedule that is not 24/7 any more) revokes the user's open credentials for that door and
+      bumps the door's policy version, like a revoke. Widening changes leave them alone. The door's revocation
+      list then carries the user for 90 s (see the revocations route).
+    - Review of PR #52: the live log stream checks the token before every event (and every 10 s), ends with
+      `session-ended` on expiry or revoked access, sends `resync` and closes when the database listener drops
+      (503 until it is back), and documents how the dashboard reconnects with a fresh token.
+    - Second review of PR #52: stream events carry a change id (SSE `id:`); reconnecting with `since` (or
+      `Last-Event-ID`) replays every change after it in commit order, so late door uploads and new scores for
+      old logs are not missed. A row that cannot be loaded ends every stream with `resync` `EVENT_LOAD_FAILED`.
+    - Third review of PR #52: change ids are assigned at commit, in commit order, so a transaction that stays
+      open long cannot be skipped by `since`; replayed logs pass the same per-event token check as live ones.
+    - Review of PR #50: `POST /risk/scores` never lets an older score replace a newer one for the same
+      (`logId`, `modelVersion`): a record whose `scoredAt` is before the stored one is rejected as `STALE_SCORE`
+      (the same `scoredAt` again is an idempotent retry). Cursors and date-time filters that are not valid
+      (bad UUID, impossible date such as 2026-02-30) are `400`, never a database error.
 
     Changes in 0.3.1:
     - Notification endpoints for SW-T9 (`contracts/api/notifications.md`): `GET /me/notifications`,
@@ -200,7 +249,17 @@ paths:
     post:
       tags: [Auth]
       summary: Client-credentials token for CE services
-      description: 'Used by CE services (e.g. `ce-risk`) to call the backend. Returns a 5-minute JWT with `role: service` and the client''s scopes (SW-T6).'
+      description: |
+        Used by CE services (e.g. `ce-risk`) to call the backend. Returns a 5-minute RS256 JWT (same keys and JWKS
+        as user tokens) with `aud` = `bleaccess-service`, `sub` = `client` = clientId, `role: service`, `scope`,
+        `ver` (the client's secret version) and `jti` (SW-T6, implemented in SW-T33).
+        Scopes are fixed per client: `ce-risk` = `logs:read risk:write`; `ce-assistant` and `ce-policy-engine` =
+        `logs:read`. Only a scrypt hash of each secret is stored (`service_clients`, migration 0007); secrets are
+        set with `node src/auth/set-service-secret.js <clientId>`. Replacing a secret or disabling a client stops
+        its issued tokens at once. A service token is never accepted as a user token, and the other way round.
+        Five wrong secrets for a client from one source address lock that client for that address for 15 minutes
+        (429); other addresses, such as the real CE service, still get tokens. CE services read the secret from
+        `CE_CLIENT_ID` / `CE_CLIENT_SECRET` (see services/backend/README.md).
       security: []
       requestBody:
         required: true
@@ -227,7 +286,9 @@ paths:
                   tokenType: { type: string, enum: [Bearer] }
                   expiresIn: { type: integer, example: 300 }
                   scope: { type: string, example: 'logs:read risk:write' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
 
   /.well-known/jwks.json:
     servers:
@@ -315,7 +376,9 @@ paths:
     get:
       tags: [Me]
       summary: Access history of the current user
-      description: Drives the Access History screen (SW-T24).
+      description: |
+        Drives the Access History screen (SW-T24). Any signed-in user; always the caller's own entries
+        (credential decisions and door events). `riskScore` and `reviewedBy` are admin data and always null here.
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -586,7 +649,9 @@ paths:
     patch:
       tags: [Doors]
       summary: Update door settings or replace its device (admin)
-      description: Changes to `offlineMode`, `rssiThreshold` or `failMode` reach the device on its next sync.
+      description: |
+        `doors.offline_mode`, `rssi_threshold` and `fail_mode` are the single source of these settings.
+        They reach the device when it is provisioned (OQ-6); pushing changes on sync needs a CE format change.
       requestBody:
         required: true
         content:
@@ -733,7 +798,9 @@ paths:
         One-outstanding-credential rule (CE-T3): while the user holds an unexpired credential (60 s), a new
         request is denied with `OUTSTANDING_CREDENTIAL`. [OPEN] OQ-1: walking to a second door within 60 s.
 
-        Every call, granted or denied, writes an access-log entry with `source: issuance`.
+        Only for the mobile app: a dashboard token gets 403 with an `Error` body. An unknown door is
+        `403 DOOR_UNKNOWN`. Every call, granted or denied, is recorded in `access_decisions` and shown in
+        `GET /access-logs` as `source: issuance` (`dec-<n>`).
       requestBody:
         required: true
         content:
@@ -748,14 +815,17 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
-          description: Access denied by policy. Not an error in the app UI sense; show `reasonCode`.
+          description: |
+            Access denied by policy (`CredentialDenied`, show `message`), or the token is not a mobile token (`Error`).
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CredentialDenied' }
-        '404': { $ref: '#/components/responses/NotFound' }
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/CredentialDenied'
+                  - $ref: '#/components/schemas/Error'
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '503':
-          description: Policy Engine unreachable. The app may fall back to an offline grant if the door allows it (CE-T4).
+          description: Policy Engine unreachable or answered outside the contract. The app may fall back to an offline grant if the door allows it (CE-T4).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -896,7 +966,7 @@ paths:
   /access-logs:
     get:
       tags: [Logs]
-      summary: Search access logs (admin)
+      summary: Search access logs (admin, or CE service with logs:read)
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
@@ -934,10 +1004,37 @@ paths:
       tags: [Logs]
       summary: Live log monitoring (admin, Server-Sent Events)
       description: |
-        SSE stream for the dashboard live view (SW-T30, SW-T32). Each event is
-        `event: access-log` with `data:` an `AccessLog` JSON object, or `event: risk-update`
-        with `{ logId, riskScore }`. Browsers cannot set headers on EventSource, so the JWT
-        may be passed as `access_token` query parameter on this endpoint only.
+        SSE stream for the dashboard live view (SW-T30, SW-T32). Browsers cannot set headers on EventSource,
+        so the JWT may be passed as `access_token` query parameter on this endpoint only. Events:
+        - `ready` `{ connectedAt, lastChangeId }`: the stream is live from this time on. `lastChangeId` is the
+          newest change id at that moment (`null` if there is none yet).
+        - `access-log`: an `AccessLog` JSON object. `risk-update`: `{ logId, riskScore }` (latest score). Both
+          carry an SSE `id:` (a change id, decimal string). Change ids grow in the order rows were written, not
+          in occurred order: an offline log uploaded late or a new score for an old log gets a new, higher id.
+          Events are sent in change id order, replayed ones first, each once: the ids on one stream only go up.
+        - `reload` `{ reason: "CURSOR_EXPIRED" | "TOO_MANY_CHANGES" }`: `since` cannot be replayed (older than
+          24 h, or more than 1000 changes). Reload the list with `GET /access-logs`; the stream goes on.
+          A `since` with no newer changes is not expired: nothing is replayed and no `reload` is sent. The newest
+          change is never pruned, so the last id received stays a valid `since`.
+        - `resync` `{ reason: "LISTENER_LOST" | "EVENT_LOAD_FAILED" }`: the backend lost its database listener,
+          or could not read a changed row, so events may have been missed. The stream then closes; reconnect
+          with `since`.
+        - `session-ended` `{ reason: "TOKEN_EXPIRED" | "ACCESS_REVOKED" }`: the token expired, or the admin was
+          disabled, demoted or had access revoked. The token is checked again before every event and at least
+          every 10 s, so no log is sent after that. The stream then closes.
+
+        Dashboard reconnect (EventSource alone would retry with the same, expired URL and get 401):
+        1. On `session-ended`, `resync` or `error`: call `eventSource.close()`.
+        2. Get a fresh access token with `POST /auth/refresh` (the dashboard refresh cookie). If that fails
+           (`ACCESS_REVOKED`, signed out), show the sign-in page instead of reconnecting.
+        3. Open a new EventSource with the new token and `since=<id of the last event received>`; on 503
+           (listener still down) wait `Retry-After` seconds.
+        4. After `ready`, the stream first replays every change after `since` (door logs uploaded late and
+           scores for older logs included), then goes on live. Change ids follow commit order, so a change that
+           commits later always has a higher id. Merge by log `id` (a change committed during the replay can come
+           twice), and place each log by its `occurredAt`. Replayed logs pass the same token check as live ones.
+        5. With no `since` (first load), or after `reload`: open the stream first, then load `GET /access-logs`,
+           and merge both by log `id`.
       parameters:
         - name: access_token
           in: query
@@ -945,6 +1042,10 @@ paths:
         - name: doorId
           in: query
           schema: { type: string, format: uuid }
+        - name: since
+          in: query
+          description: Last change id received (the SSE `id:`). The `Last-Event-ID` header is read the same way.
+          schema: { type: string, pattern: '^[1-9][0-9]{0,17}$' }
       responses:
         '200':
           description: Event stream
@@ -953,6 +1054,8 @@ paths:
               schema: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /access-logs/{logId}:
     parameters:
@@ -1008,18 +1111,37 @@ paths:
   /doors/{bleDoorId}/revocations:
     get:
       tags: [Device]
-      summary: Signed revocation list for one door (CE format)
+      summary: Signed revocation list for one door (CE format, SW-T35)
       description: |
-        Polled by the door at least every 10 minutes. The body is the exact bytes the tag covers; the door
-        verifies `X-CE-Tag` before parsing, rejects other doors' lists and any version lower than the one it
-        holds (rollback), then stores the list in flash. Format owned by CE (INTERFACES §5).
-        [OPEN] OQ-8: the request itself is not authenticated yet.
-      security: []
+        Pulled by the door at least every minute (a door counts as offline after 10 minutes without an accepted
+        list). The backend picks the users with a grant on this door who were disabled, or whose grant on this
+        door was revoked, in the last 10 minutes (as user `bleId`s), and asks the CE service to sign
+        them with `version = door_devices.policy_version`, the door's nonce and the door settings
+        (`doors.offline_mode`, `doors.rssi_threshold`). The body is returned byte for byte.
+        The door verifies `X-CE-Tag` before parsing and rejects another door's list, a different nonce and any
+        version lower than the one it holds (contracts/offline-sync).
+
+        The window is short because a credential works for at most 60 s and revoked users get no new ones.
+        A user who is active again and holds a grant on this door that is valid now is left out (re-grant), but
+        only 90 s after the change: until then a credential from the old grant (60 s at the door) could still
+        open it, e.g. outside a more restrictive new schedule. A user whose grant here was narrowed in place
+        (`PATCH /permissions`) is listed for the same 90 s, so credentials issued under the old rules stop working.
+        No user whose credential may still work is ever left out: with more than 256 users the newest 256 are
+        signed only if everyone left out changed more than 90 s ago; otherwise the backend answers 503
+        `REVOCATION_LIST_TOO_LARGE` and signs nothing. The door keeps its old list and counts as offline after
+        10 minutes without a new one (contracts/offline-sync describes what that means for the door).
+
+        Request authentication (OQ-8): the door sends `X-CE-Tag = hex(HMAC-SHA256(door_key,
+        "ce-revreq/v1\n" + bleDoorId + "\n" + nonce))`. The backend passes it to the CE service with the sign call;
+        a missing or wrong tag gets 401 and no list. Requests are also limited to 30 per minute per door (429).
+      security:
+        - deviceTag: []
       parameters:
-        - $ref: '#/components/parameters/BleDoorId'
+        - $ref: '#/components/parameters/DeviceDoorId'
+        - $ref: '#/components/parameters/SyncNonce'
       responses:
         '200':
-          description: Revocation list
+          description: Revocation list, exact bytes signed by the CE service
           headers:
             X-CE-Tag:
               description: 'hex(HMAC-SHA256(door_key, "ce-revlist/v1\n" + body))'
@@ -1027,21 +1149,33 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RevocationListMessage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Missing or wrong request `X-CE-Tag`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /doors/{bleDoorId}/logs:
     post:
       tags: [Device]
-      summary: Upload queued door events (offline log ingestion, CE format)
+      summary: Upload queued door events (offline log ingestion, SW-T35 / CE-T13)
       description: |
-        SW-T35 / CE-T13. Idempotent on `(bleDoorId, seq)`: a batch whose ack was lost is sent again and the
-        repeats are counted in `duplicates`, never stored twice (the "0 records lost over 20 reconnect cycles"
-        criterion). The door deletes records up to `ackUpTo`. The door has no wall clock: the server
-        reconstructs `occurredAt` for records from the current boot; older records keep `occurredAt: null` (OQ-4).
+        The backend sends the raw body and `X-CE-Tag` to the CE service (`POST /internal/v1/log-batches/verify`),
+        maps the user `bleId`s to users (an unknown one is stored without a user), stores the rows in
+        `access_events` and only then answers with `ackUpTo` and the `X-CE-Tag` that CE made for this ack
+        (`ce-logack/v1`, OQ-13). The door deletes records up to `ackUpTo` only if that tag verifies. Idempotent on `(device_id, seq)`: a batch whose ack was lost is sent again and the repeats are
+        counted in `duplicates`, never stored twice. The door has no clock: for records of the current boot the
+        time is reconstructed from its uptime (`time_source = device_uptime`); older records get the receipt time
+        (`server_receipt`). Records with `offline: true` are stored with `offline_review_required = true`.
+        A `granted` record with a `credential_id` marks that issuance `consumed`.
       security:
         - deviceTag: []
       parameters:
-        - $ref: '#/components/parameters/BleDoorId'
+        - $ref: '#/components/parameters/DeviceDoorId'
       requestBody:
         required: true
         content:
@@ -1050,12 +1184,26 @@ paths:
       responses:
         '200':
           description: Batch processed
+          headers:
+            X-CE-Tag:
+              description: 'hex(HMAC-SHA256(door_key, "ce-logack/v1\n" + bleDoorId + "\n" + ackUpTo + "\n" + hex(SHA-256(request body))))'
+              schema: { type: string, pattern: '^[0-9a-f]{64}$' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LogBatchAck' }
         '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
+        '401':
+          description: Missing or wrong `X-CE-Tag`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413':
+          description: Batch larger than 64 KiB
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   # ---------------- Risk ----------------
   /risk/scores:
@@ -1110,7 +1258,7 @@ paths:
               items: { $ref: '#/components/schemas/RiskScore' }
       responses:
         '200':
-          description: Scores stored; unknown log IDs are rejected individually
+          description: Scores stored; unknown log IDs and stale scores are rejected individually
           content:
             application/json:
               schema:
@@ -1131,7 +1279,10 @@ paths:
                         logId: { type: string }
                         reason:
                           type: string
-                          enum: [UNKNOWN_LOG]
+                          enum: [UNKNOWN_LOG, STALE_SCORE]
+                          description: |
+                            `UNKNOWN_LOG`: no access log with this id. `STALE_SCORE`: a newer score (later
+                            `scoredAt`) is already stored for this `logId` and `modelVersion`; nothing changed.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -1209,17 +1360,20 @@ components:
         Access token from `/auth/login`. RS256, lifetime 15 min, public keys at `/.well-known/jwks.json`.
         Claims: `iss`=bleaccess-backend, `aud`=bleaccess-api, `sub` (userId), `role`, `sid`, `ver`, `client`,
         `jti`, `iat`, `nbf`, `exp`. Defined in SW-T6 (capstone/sw-t6-tokens/token-spec.md).
-        Service tokens (`role: service`, with `scope`) use the same scheme on routes that allow them.
+        Service tokens from `/auth/service-token` (`aud`=bleaccess-service, `role: service`, with `scope`) use the
+        same scheme on routes that allow them: `GET /access-logs` and `GET /access-logs/{logId}` with `logs:read`.
     deviceTag:
       type: apiKey
       in: header
       name: X-CE-Tag
       description: |
-        `hex(HMAC-SHA256(door_key, label + "\n" + body))` over the exact request or response body, with label
-        `ce-logbatch/v1` (door -> backend) or `ce-revlist/v1` (backend -> door). No timestamp: the door has no clock;
-        replays are harmless because ingest is idempotent on `seq` and lists cannot roll back.
-        `door_key` is the per-door key derived from the CE master key; the labels keep these MACs separate from
-        the credential MAC (replaces the `K_api` / `K_door` split in SW-T6 §5).
+        `hex(HMAC-SHA256(door_key, label + "\n" + data))`. Labels: `ce-logbatch/v1` over the batch body and
+        `ce-revreq/v1` over `bleDoorId + "\n" + nonce` (door -> backend); `ce-revlist/v1` over the list body and
+        `ce-logack/v1` over the ack (backend -> door, made by CE). `door_key` =
+        `HMAC-SHA256(CE_MASTER_KEY, "ce-door-key/v1/<bleId>")`, held only by the door and the CE security
+        service (the backend shows it once at `POST /doors` and never stores it); verifying and signing is done by
+        CE (`contracts/api/ce-security-internal.md`). No timestamp: the door has no clock. Replayed batches are
+        harmless (ingest is idempotent on `(device_id, seq)`) and a list is bound to the door's fresh nonce.
 
   parameters:
     Limit:
@@ -1251,12 +1405,23 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
-    BleDoorId:
+    DeviceDoorId:
       name: bleDoorId
       in: path
       required: true
-      description: The door's u32 `bleId` (the id inside the credential and the advertisement)
-      schema: { type: integer, minimum: 1, maximum: 4294967295 }
+      description: |
+        The door's `bleId` (`doors.ble_id`, the id the door signs and the credential carries). The door UUID is
+        accepted too. Only doors with an active device are served; others get 404.
+      schema:
+        oneOf:
+          - { type: integer, minimum: 1, maximum: 4294967295 }
+          - { type: string, format: uuid }
+    SyncNonce:
+      name: nonce
+      in: query
+      required: true
+      description: 16 random bytes from the door, fresh for every fetch, as 32 lower-case hex characters.
+      schema: { type: string, pattern: '^[0-9a-f]{32}$' }
     LogId:
       name: logId
       in: path
@@ -1308,6 +1473,11 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    ServiceUnavailable:
+      description: A required internal service (the CE security service) is unreachable; retry later
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
     TooManyRequests:
       description: Rate limit exceeded
       headers:
@@ -1341,6 +1511,7 @@ components:
                 - RATE_LIMITED
                 - DEVICE_AUTH_FAILED
                 - UPSTREAM_UNAVAILABLE
+                - REVOCATION_LIST_TOO_LARGE
                 - INTERNAL_ERROR
             message: { type: string }
             details:
@@ -1549,7 +1720,10 @@ components:
         offlineMode:
           type: string
           enum: [enabled, disabled]
-          description: Per-door switch from the hybrid policy (AD-T1). `disabled` means no offline grants.
+          description: |
+            Per-door switch from the hybrid policy (AD-T1, ADR-0003). Single source: `doors.offline_mode`.
+            CE / firmware value: `enabled` = `allow` (verify offline and flag for review),
+            `disabled` = `deny` (refuse with `OFFLINE_NOT_ALLOWED` while offline).
         rssiThreshold:
           type: integer
           minimum: -100
@@ -1699,18 +1873,26 @@ components:
     CredentialRequest:
       type: object
       required: [doorId, deviceChallenge]
+      additionalProperties: false
       properties:
-        doorId: { type: string, format: uuid }
+        doorId:
+          description: The door UUID, or the u32 `bleId` the door advertises over BLE.
+          oneOf:
+            - { type: string, format: uuid }
+            - { type: integer, minimum: 1, maximum: 4294967295 }
         deviceChallenge:
           type: string
           pattern: '^[A-Za-z0-9_-]{22}$'
           description: |
-            The 16-byte challenge from the door's BLE advertisement, base64url without padding (22 chars).
-            The door advertises it next to its u32 `bleId`; it rotates every 20 s and is accepted for 60 s.
+            The 16-byte challenge the app reads from the door's challenge characteristic (`...0005`, ADR-0004)
+            right after connecting, base64url without padding (22 chars). It rotates every 20 s and is accepted
+            for 60 s; the app reads a fresh one before every retry.
           example: q3Jx0b9mT2eYvC1kZf4w8A
         clientTimestamp: { $ref: '#/components/schemas/Timestamp' }
         rssi:
           type: integer
+          minimum: -127
+          maximum: 20
           description: RSSI seen by the phone, for logging only. The door makes the proximity decision.
           example: -58
     AccessCredential:
@@ -1803,6 +1985,14 @@ components:
             - type: 'null'
         receivedAt:
           $ref: '#/components/schemas/Timestamp'
+        timeSource:
+          type: string
+          enum: [device_uptime, server_receipt, server_clock]
+          description: |
+            How `occurredAt` was obtained (contracts/offline-sync, "Time"). `device_uptime`: rebuilt from the door's
+            uptime. `server_receipt`: the record was written before the door's last reboot and cannot be placed in
+            time, so `occurredAt` is the upload time, not the access time; time-of-day analysis must skip it
+            (CE score_job). `server_clock`: issuance decision, timed by the backend.
         userId:
           type: [string, 'null']
           format: uuid
@@ -1841,21 +2031,36 @@ components:
     # ---- device (CE formats, INTERFACES §5-6) ----
     RevocationListMessage:
       type: object
-      required: [type, doorId, version, userIds]
+      description: CE format (contracts/offline-sync, CE-T7); the MAC (`ce-revlist/v1`) covers these exact bytes.
+      required: [type, doorId, version, userIds, nonce]
       properties:
         type: { type: string, const: revocation-list }
         doorId: { $ref: '#/components/schemas/BleId' }
-        version: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 0, description: '`door_devices.policy_version`' }
         userIds:
           type: array
+          maxItems: 256
           description: Revoked users' `bleId`, ascending
           items: { $ref: '#/components/schemas/BleId' }
-      example: { type: revocation-list, doorId: 101, version: 3, userIds: [5, 17] }
+        nonce: { type: string, pattern: '^[0-9a-f]{32}$', description: The nonce from the request }
+        config:
+          type: object
+          description: Door settings, from `doors.offline_mode` and `doors.rssi_threshold`
+          properties:
+            offlineMode: { type: string, enum: [enabled, disabled] }
+            rssiThreshold: { type: integer, minimum: -100, maximum: 0 }
+      example:
+        type: revocation-list
+        doorId: 101
+        version: 12
+        userIds: [5, 17]
+        nonce: 00112233445566778899aabbccddeeff
+        config: { offlineMode: enabled, rssiThreshold: -70 }
     LogRecord:
       type: object
       required: [seq, bootId, event, reason]
       properties:
-        seq: { type: integer, minimum: 1 }
+        seq: { type: integer, minimum: 1, description: Per device, never reused }
         bootId: { type: integer }
         uptimeMs: { type: integer }
         event: { type: string, enum: [GRANTED, DENIED] }
@@ -1869,15 +2074,17 @@ components:
           oneOf:
             - $ref: '#/components/schemas/CredentialId'
             - type: 'null'
-        rssi: { type: [integer, 'null'] }
+        rssi: { type: [number, 'null'], description: dBm measured by the door }
+        offline: { type: boolean, description: The door was offline when it decided (review if GRANTED) }
     LogBatch:
       type: object
+      description: CE format (contracts/offline-sync), signed with label `ce-logbatch/v1`.
       required: [type, doorId, bootId, uptimeMs, records]
       properties:
         type: { type: string, const: log-batch }
         doorId: { $ref: '#/components/schemas/BleId' }
         bootId: { type: integer }
-        uptimeMs: { type: integer }
+        uptimeMs: { type: integer, description: Door uptime when the batch was sent }
         records:
           type: array
           items: { $ref: '#/components/schemas/LogRecord' }
@@ -1889,7 +2096,7 @@ components:
         duplicates: { type: integer, minimum: 0 }
         ackUpTo:
           type: integer
-          description: Highest `seq` in the batch; the door deletes records up to it
+          description: Highest `seq` in the batch; the door deletes records up to it if the `X-CE-Tag` verifies
 
     # ---- risk / dashboard ----
     # ---- notifications ----
@@ -1936,7 +2143,9 @@ components:
       type: object
       required: [logId, score, label, topFactors, scoredAt, modelVersion]
       properties:
-        logId: { type: string }
+        logId:
+          type: string
+          description: '`evt-<eventId>` (door event) or `dec-<n>` (credential decision), as `AccessLog.id`'
         score:
           type: number
           minimum: 0

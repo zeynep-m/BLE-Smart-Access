@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { toApiLog, isLogId } from "./access-logs/access-logs.js";
 import { toApiDoor, validateDoorCreate, validateDoorUpdate } from "./doors/doors.js";
-import { decodeCursor, encodeCursor, isTimestamp, readQuery } from "./lib/query.js";
+import { decisionSeqOf, decodeCursor, encodeCursor, isTimestamp, readQuery } from "./lib/query.js";
 import { decodeCursor as decodeUserCursor } from "./users/validate.js";
 import { fromScheduleRule, toApiPermission, toScheduleRule, validatePermissionCreate, validatePermissionUpdate } from "./permissions/permissions.js";
 
@@ -136,6 +136,14 @@ describe("list queries", () => {
     assert.equal(decodeCursor("not-base64-json"), null);
     const forged = Buffer.from(JSON.stringify({ t: "yesterday", i: DOOR })).toString("base64url");
     assert.equal(decodeCursor(forged), null);
+  });
+
+  test("dec-<n> log ids stay inside PostgreSQL's bigint", () => {
+    assert.equal(decisionSeqOf("dec-1"), "1");
+    assert.equal(decisionSeqOf("dec-9223372036854775807"), "9223372036854775807");
+    for (const bad of ["dec-9223372036854775808", "dec-99999999999999999999", "dec-0", "dec-007", "dec-", "dec--1", "dec-1.5", 17]) {
+      assert.equal(decisionSeqOf(bad), null, String(bad));
+    }
   });
 
   test("cursors and timestamps that would fail in PostgreSQL are rejected before the query (review of #50)", () => {

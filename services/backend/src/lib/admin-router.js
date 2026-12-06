@@ -2,11 +2,13 @@
 // Every route needs an admin token issued to the dashboard (SW-T6).
 import { notFound } from "../auth/errors.js";
 import { readJson, sendError, sendJson } from "../auth/http.js";
-import { requireAuth, requireDashboardAdmin } from "../auth/middleware.js";
+import { requireAdminOrService } from "../auth/middleware.js";
 
 // handlers: { list, create, get, update, remove, actions: { review: fn } }
 // Each handler returns { status, body, headers }.
-export function createAdminRouter({ authService, base, isId, handlers }) {
+// readScope (optional): CE service tokens with this scope may also call the GET routes (SW-T33).
+// Handlers then get actor = null and service = { id, scopes }.
+export function createAdminRouter({ authService, serviceTokens, readScope, base, isId, handlers }) {
   return async function handle(request, response) {
     const url = new URL(request.url, "http://localhost");
     const path = url.pathname.replace(/\/$/, "");
@@ -26,11 +28,14 @@ export function createAdminRouter({ authService, base, isId, handlers }) {
     if (!handler) return false;
 
     try {
-      const auth = await requireAuth(request, authService);
-      requireDashboardAdmin(auth);
+      const scope = request.method === "GET" ? readScope : undefined;
+      const auth = await requireAdminOrService(request, { authService, serviceTokens }, scope);
       if (id !== undefined && !isId(id)) throw notFound();
       const body = ["POST", "PATCH"].includes(request.method) ? await readJson(request) : undefined;
-      const result = await handler({ id, body, query: url.searchParams, actor: auth.user });
+      const result = await handler({ id, body, query: url.searchParams,
+        actor: auth.kind === "user" ? auth.user : null,
+        service: auth.kind === "service" ? auth.client : undefined,
+      });
       sendJson(response, result.status ?? 200, result.body, result.headers);
     } catch (error) {
       sendError(response, error);
