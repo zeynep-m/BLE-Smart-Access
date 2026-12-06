@@ -4,7 +4,7 @@ import { createDoorHandlers, isDoorId } from "./doors/doors.js";
 import { createAdminRouter } from "./lib/admin-router.js";
 import { createPermissionHandlers, isPermissionId } from "./permissions/permissions.js";
 
-export function createAdminRoutes({ authService, pool }) {
+export function createAdminRoutes({ authService, serviceTokens, pool }) {
   const routers = [
     createAdminRouter({ authService, base: "/api/v1/doors", isId: isDoorId, handlers: createDoorHandlers({ pool }) }),
     createAdminRouter({
@@ -15,6 +15,9 @@ export function createAdminRoutes({ authService, pool }) {
     }),
     createAdminRouter({
       authService,
+      // CE analytics / risk read logs with a service token (SW-T33).
+      serviceTokens,
+      readScope: "logs:read",
       base: "/api/v1/access-logs",
       isId: isLogId,
       handlers: createAccessLogHandlers({ pool }),
