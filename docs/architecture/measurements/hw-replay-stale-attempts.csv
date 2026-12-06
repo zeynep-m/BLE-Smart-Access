@@ -1,0 +1,8 @@
+log_generation,firmware,seq,test,door_result,reason_code
+before re-provisioning (3-5 Dec; log erased 6 Dec),first bring-up build,3,replayed request,denied,7 (REPLAYED)
+before re-provisioning (3-5 Dec; log erased 6 Dec),aff1dcc-dirty,20,same request sent twice,denied / replayed_request,7 (REPLAYED)
+before re-provisioning (3-5 Dec; log erased 6 Dec),earlier test build,22,same request sent twice,denied / replayed_request,7 (REPLAYED)
+before re-provisioning (3-5 Dec; log erased 6 Dec),earlier test build,25,challenge older than 60 s,denied / expired_credential,4 (STALE)
+6 Dec (backend-derived key),f79d009,6,same request sent twice (Mac test client),denied / replayed_request,7 (REPLAYED)
+6 Dec (backend-derived key),66bfcae,13,same request sent twice (Mac test client),denied / replayed_request,7 (REPLAYED)
+6 Dec (backend-derived key),66bfcae,14,challenge older than 60 s (Mac test client),denied / expired_credential,4 (STALE)
