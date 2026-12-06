@@ -29,7 +29,7 @@ export function HelpScreen() {
         <Text style={styles.problemText}>Check that the access device is powered on, move closer, and scan again.</Text>
         <View style={styles.divider} />
         <Text style={styles.problemTitle}>Access is denied</Text>
-        <Text style={styles.problemText}>Contact an administrator. Access History currently contains demo data.</Text>
+        <Text style={styles.problemText}>Contact an administrator for help with access.</Text>
       </View>
 
       <Text style={styles.sectionTitle}>Administrator contact</Text>
