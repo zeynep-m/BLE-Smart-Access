@@ -98,13 +98,15 @@ authorization headers.
 
 ## Assistant
 
-The Assistant page sends each question to the authenticated backend
+The floating Assistant panel sends each question to the authenticated backend
 `POST /api/v1/assistant/query`; it never calls the CE service directly. The
 backend must be configured to reach the analytics assistant, which must be
 configured to read backend logs. See the [CE analytics documentation](../../services/analytics-assistant/README.md).
-Questions are independent: the CE service does not remember conversation
-history. The page shows the answer, returned rows and function names, warns
-when the grounding check fails or is missing, and clears results when leaving.
+Questions are independent: each request omits a conversation ID, the CE service
+does not remember conversation history, and a new question replaces the previous
+answer. The panel shows the latest answer, returned rows and function names,
+warns when the grounding check fails or is missing, and keeps that one answer
+in memory only for the current signed-in session.
 The grounding check only compares numbers against function results; it is not
 a general guarantee of correctness. Time windows may use the latest recorded
 event as their reference, and records can include both credential decisions

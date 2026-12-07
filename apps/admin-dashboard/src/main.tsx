@@ -69,12 +69,11 @@ function App() {
     setSession(null);
     setSessionExpired(true);
   }, []);
-  const [activePage, setActivePage] = useState<"dashboard" | "users" | "permissions" | "records" | "assistant">(() => {
+  const [activePage, setActivePage] = useState<"dashboard" | "users" | "permissions" | "records">(() => {
     const hash = window.location.hash;
     if (hash === "#dashboard") return "dashboard";
     if (hash === "#permissions") return "permissions";
     if (hash === "#records") return "records";
-    if (hash === "#assistant") return "assistant";
     return "users";
   });
 
@@ -83,7 +82,6 @@ function App() {
       if (window.location.hash === "#dashboard") setActivePage("dashboard");
       else if (window.location.hash === "#permissions") setActivePage("permissions");
       else if (window.location.hash === "#records") setActivePage("records");
-      else if (window.location.hash === "#assistant") setActivePage("assistant");
       else setActivePage("users");
     };
     window.addEventListener("hashchange", updatePageFromHash);
@@ -133,7 +131,6 @@ function App() {
           <a href="#doors">Doors</a>
           <a className={activePage === "permissions" ? "active" : ""} href="#permissions" aria-current={activePage === "permissions" ? "page" : undefined} onClick={() => setActivePage("permissions")}>Access Permissions</a>
           <a className={activePage === "records" ? "active" : ""} href="#records" aria-current={activePage === "records" ? "page" : undefined} onClick={() => setActivePage("records")}>Access Records</a>
-          <a className={activePage === "assistant" ? "active" : ""} href="#assistant" aria-current={activePage === "assistant" ? "page" : undefined} onClick={() => setActivePage("assistant")}>Assistant</a>
         </nav>
         <div className="sidebar-footer">
           <a className="help-link" href="#help">Help</a>
@@ -148,24 +145,23 @@ function App() {
 
       <div className="workspace">
         <header className="topbar">
-          <div><span className="breadcrumb">Home / {activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : activePage === "records" ? "Access Records" : "Assistant"}</span><h1>{activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : activePage === "records" ? "Access Records" : "Assistant"}</h1></div>
+          <div><span className="breadcrumb">Home / {activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</span><h1>{activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</h1></div>
           <select className="role-chip role-select" value={role} onChange={(event) => setRole(event.target.value as AdminRole)} aria-label="Preview role"><option>Administrator</option><option>Viewer</option></select>
         </header>
         <div className="demo-notice" role="note">The role preview only changes dashboard controls. The backend enforces administrator access.</div>
 
         {activePage === "dashboard" ? (
           <DashboardView token={session.accessToken} onUnauthorized={handleUnauthorized} />
-        ) : activePage === "users" ? (
-          <UsersView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "permissions" ? (
           <PermissionsView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "records" ? (
           <AccessRecordsView token={session.accessToken} onUnauthorized={handleUnauthorized} />
         ) : (
-          <AssistantView token={session.accessToken} onUnauthorized={handleUnauthorized} />
+          <UsersView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         )}
       </div>
 
+      <AssistantView token={session.accessToken} onUnauthorized={handleUnauthorized} />
     </div>
   );
 }
