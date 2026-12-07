@@ -161,7 +161,7 @@ function App() {
         )}
       </div>
 
-      <AssistantView token={session.accessToken} onUnauthorized={handleUnauthorized} />
+      <AssistantView token={session.accessToken} onUnauthorized={handleUnauthorized} canUse={role === "Administrator"} />
     </div>
   );
 }

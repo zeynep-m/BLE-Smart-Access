@@ -7,9 +7,10 @@ function formatValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function AssistantView({ token, onUnauthorized }: {
+export function AssistantView({ token, onUnauthorized, canUse }: {
   token: string;
   onUnauthorized: (token: string) => void;
+  canUse: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
@@ -25,7 +26,7 @@ export function AssistantView({ token, onUnauthorized }: {
     const element = dialog.current;
     if (!element) return;
     if (open && !element.open) {
-      element.showModal();
+      element.show();
       questionInput.current?.focus();
     } else if (!open && element.open) {
       element.close();
@@ -33,15 +34,20 @@ export function AssistantView({ token, onUnauthorized }: {
     }
   }, [open]);
 
-  useEffect(() => () => {
-    request.current?.abort();
-    request.current = null;
-  }, [token]);
+  useEffect(() => {
+    if (!canUse) {
+      request.current?.abort();
+      request.current = null;
+      setLoading(false);
+      setOpen(false);
+    }
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [token, canUse]);
 
   const close = () => {
-    request.current?.abort();
-    request.current = null;
-    setLoading(false);
     setOpen(false);
   };
 
@@ -77,6 +83,8 @@ export function AssistantView({ token, onUnauthorized }: {
   };
 
   const columns = result ? [...new Set(result.answer.data.flatMap((row) => Object.keys(row)))] : [];
+  if (!canUse) return null;
+
   return (
     <>
       <button
@@ -103,7 +111,6 @@ export function AssistantView({ token, onUnauthorized }: {
         onCancel={(event) => { event.preventDefault(); close(); }}
         onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); close(); } }}
         onClose={() => { if (open) setOpen(false); }}
-        onClick={(event) => { if (event.target === dialog.current) close(); }}
       >
         <header className="assistant-header">
           <div><p className="eyebrow">ACCESS INSIGHTS</p><h2 id="assistant-title">Ask the assistant</h2></div>

@@ -111,6 +111,10 @@ The grounding check only compares numbers against function results; it is not
 a general guarantee of correctness. Time windows may use the latest recorded
 event as their reference, and records can include both credential decisions
 and door events.
+The panel is non-modal, so it can remain open while the dashboard is used.
+Closing it does not cancel an in-flight question; its result appears when the
+panel is reopened. The launcher is shown only in the Administrator role
+preview.
 
 The optional Gemini router sends questions to an external provider. Avoid
 including sensitive information in questions and review the service's

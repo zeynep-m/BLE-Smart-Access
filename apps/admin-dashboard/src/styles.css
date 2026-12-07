@@ -77,7 +77,6 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .assistant-launcher svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 dialog.assistant-panel { position: fixed; inset: auto 24px 96px auto; width: min(440px, calc(100vw - 48px)); height: min(680px, calc(100dvh - 120px)); max-width: none; max-height: none; display: none; flex-direction: column; overflow: hidden; margin: 0; border: 1px solid #3B3150; border-radius: 16px; padding: 0; background: #0E0B16; color: #E5E7EB; box-shadow: 0 24px 80px rgba(0,0,0,.55); }
 dialog.assistant-panel[open] { display: flex; }
-dialog.assistant-panel::backdrop { background: transparent; }
 .assistant-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #2A2438; background: #181423; padding: 14px 16px; }
 .assistant-header h2 { margin: 4px 0 0; font-size: 19px; }
 .assistant-header .eyebrow { font-size: 10px; }
@@ -192,5 +191,4 @@ dialog.modal-backdrop:not([open]) { display: none; }
 @media (max-width: 600px) {
   .assistant-launcher { right: 16px; bottom: 16px; }
   dialog.assistant-panel { inset: 0; width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
-  dialog.assistant-panel::backdrop { background: rgba(14, 11, 22, .78); }
 }
