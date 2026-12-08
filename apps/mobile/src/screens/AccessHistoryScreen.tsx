@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth } from "../auth/AuthProvider";
+import { ProgressIndicator } from "../components/ProgressIndicator";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 import { fetchAccessPage, recordTime } from "./access-history";
 import type { AccessRecord } from "./access-history";
@@ -128,7 +129,7 @@ export function AccessHistoryScreen({ navigation }: Props) {
           {records.length === 0 ? "No access records yet." : "No matching records loaded."}
         </Text>
       )}
-      {loading && <ActivityIndicator color="#A78BFA" accessibilityLabel="Loading access history" />}
+      {loading && <ProgressIndicator label="Loading access history" />}
       {error && <Text accessibilityRole="alert" style={styles.status}>{error}</Text>}
       {!loading && error && (
         <Pressable style={styles.button} accessibilityRole="button" onPress={() => void load(loaded ? cursor : null)}>

@@ -1,7 +1,8 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { State } from "react-native-ble-plx";
 import { useDoorDiscovery } from "../ble/useDoorDiscovery";
+import { ProgressIndicator } from "../components/ProgressIndicator";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Home">;
@@ -77,7 +78,7 @@ export function HomeScreen({ navigation, route }: Props) {
 
       <View style={styles.scanArea}>
         <View style={[styles.scanRing, ready && styles.scanRingReady]}>
-          {ready && discovery.status === "scanning" && <ActivityIndicator color="#A78BFA" />}
+          {ready && discovery.status === "scanning" && <ProgressIndicator label="Searching for access devices" />}
           <Text style={styles.scanLabel}>{ready ? "Door discovery" : bluetooth.title}</Text>
         </View>
         <Text style={styles.scanStatus} accessibilityLiveRegion="polite">{status}</Text>

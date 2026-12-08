@@ -48,6 +48,7 @@ test("loads pages, filters loaded results, and retains denied-event help", async
       StyleSheet: { create: (styles) => styles }, Text: "Text", View: "View",
     },
     "../auth/AuthProvider": { useAuth: () => ({ authenticatedGet: get }) },
+    "../components/ProgressIndicator": { ProgressIndicator: "ProgressIndicator" },
     "./access-history": history,
   };
   const source = readFileSync(path.join(__dirname, "AccessHistoryScreen.tsx"), "utf8");

@@ -73,9 +73,9 @@ for matching the physical advertisement to the connected device only; it is
 not proof of authorization.
 
 Settings displays the signed-in account and provides Help and logout. The
-biometric, notification, haptics, reduce motion, and automatic opening controls
-are disabled because those features are not implemented. Device connection
-status and administrator contact are not available on the Settings screen yet.
+haptics control is disabled because that feature is not implemented. Loading
+indicators follow the phone's Reduce Motion accessibility setting. Device connection
+status is not available on the Settings screen yet.
 
 ## Development commands
 

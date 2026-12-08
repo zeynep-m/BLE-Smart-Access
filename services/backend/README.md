@@ -95,3 +95,18 @@ It returns counts of active users, active doors, currently valid active grants,
 and access-log records (including granted and denied counts) in that range.
 Records combine credential decisions and door events, not unique attempts or
 confirmed unlocks. Grant counts do not evaluate schedules or access policy.
+
+## Database performance
+
+On 2026-12-09, an isolated PostgreSQL 18 instance was initialized with the
+project migrations and synthetic seed, then populated with 100,000 synthetic
+access events and 100,000 synthetic decisions. A single `EXPLAIN (ANALYZE,
+BUFFERS)` of the dashboard summary query over a 24-hour window took 38.739 ms
+of database execution time after `ANALYZE`. The data used only two users and
+two doors; this is a local query measurement, not an API stress test or an
+end-to-end latency measurement.
+
+Existing migrations include user/time and door/time indexes for events and
+decisions. Whether further optimization is needed (SW-T44) requires
+representative data, workload, repeated measurements, and query plans; this
+single measurement does not establish that SW-T44 is complete.

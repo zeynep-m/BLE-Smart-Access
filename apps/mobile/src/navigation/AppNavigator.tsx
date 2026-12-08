@@ -1,5 +1,6 @@
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ProgressIndicator } from "../components/ProgressIndicator";
 import { HomeScreen } from "../screens/HomeScreen";
 import { AccessHistoryScreen } from "../screens/AccessHistoryScreen";
 import { SettingsScreen } from "../screens/SettingsScreen";
@@ -24,7 +25,7 @@ export function AppNavigator() {
   if (isRestoring) {
     return (
       <View style={styles.statusScreen}>
-        <ActivityIndicator color="#A78BFA" />
+        <ProgressIndicator label="Restoring your session" />
         <Text style={styles.statusText}>Restoring your session...</Text>
       </View>
     );

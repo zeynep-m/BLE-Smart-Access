@@ -10,7 +10,7 @@
     "test:auth": "node --test src/auth/session.test.cjs src/screens/LoginScreen.test.cjs",
     "test:history": "node --test src/auth/authenticated-request.test.cjs src/screens/access-history.test.cjs src/screens/AccessHistoryScreen.test.cjs",
     "test:ble": "node --test src/ble/discovery.test.cjs src/ble/adapters.test.cjs src/ble/doorConnection.test.cjs",
-    "test:settings": "node --test src/screens/SettingsScreen.test.cjs"
+    "test:settings": "node --test src/screens/SettingsScreen.test.cjs src/components/ProgressIndicator.test.cjs"
   },
   "dependencies": {
     "@react-navigation/native": "^7.1.17",
