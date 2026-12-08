@@ -1,0 +1,217 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { deactivateDoor, DoorApiError, listDoors, updateDoor, type Door, type DoorStatus, type DoorUpdate } from "./doors";
+import { ModalDialog } from "./UsersView";
+
+type Props = { token: string; canEdit: boolean; onUnauthorized: (token: string) => void };
+
+export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
+  const [doors, setDoors] = useState<Door[]>([]);
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState<"" | DoorStatus>("");
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<Door | null>(null);
+  const [deactivating, setDeactivating] = useState<Door | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [uncertain, setUncertain] = useState(false);
+  const [message, setMessage] = useState("");
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const cursor = cursors[cursors.length - 1];
+
+  useLayoutEffect(() => {
+    if (!editing && !deactivating && returnFocus.current) {
+      const target = returnFocus.current.isConnected ? returnFocus.current : refreshButton.current;
+      target?.focus();
+      returnFocus.current = null;
+    }
+  }, [editing, deactivating]);
+
+  useEffect(() => {
+    if (!canEdit) {
+      setEditing(null);
+      setDeactivating(null);
+    }
+  }, [canEdit]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    setDoors([]);
+    setNextCursor(null);
+    listDoors(token, { search, status, cursor }, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        setDoors(page.doors);
+        setNextCursor(page.nextCursor);
+      })
+      .catch((failure: unknown) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof DoorApiError && failure.status === 401) onUnauthorized(token);
+        else setError(failure instanceof Error ? failure.message : "Could not load doors.");
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [token, search, status, cursor, revision, onUnauthorized]);
+
+  const refresh = () => {
+    setCursors([null]);
+    setRevision((value) => value + 1);
+  };
+  const handleError = (failure: unknown) => {
+    if (failure instanceof DoorApiError && failure.status === 401) onUnauthorized(token);
+    else {
+      setUncertain(!(failure instanceof DoorApiError) || failure.outcomeUnknown);
+      setActionError(failure instanceof Error ? failure.message : "Could not confirm the change. Close and refresh before retrying.");
+    }
+  };
+  const close = () => {
+    if (saving) return;
+    if (uncertain) refresh();
+    setEditing(null);
+    setDeactivating(null);
+  };
+  const save = async (input: DoorUpdate) => {
+    if (!editing || !canEdit || saving || uncertain) return;
+    setSaving(true);
+    setActionError("");
+    try {
+      await updateDoor(token, editing.id, input);
+      setEditing(null);
+      setMessage("Door saved.");
+      refresh();
+    } catch (failure) {
+      handleError(failure);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const deactivate = async () => {
+    if (!deactivating || !canEdit || saving || uncertain) return;
+    setSaving(true);
+    setActionError("");
+    try {
+      await deactivateDoor(token, deactivating.id);
+      setDeactivating(null);
+      setMessage("Door deactivated.");
+      refresh();
+    } catch (failure) {
+      handleError(failure);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const openAction = (target: HTMLElement) => {
+    returnFocus.current = target;
+    setActionError("");
+    setUncertain(false);
+  };
+
+  return (
+    <main className="content">
+      <section className="page-heading"><div><p className="eyebrow">DOOR MANAGEMENT</p><h2>Doors</h2></div></section>
+      <p className="read-only-note">Door registration and device provisioning are not available here yet.</p>
+      <form className="toolbar" aria-label="Door filters" onSubmit={(event) => {
+        event.preventDefault();
+        setCursors([null]);
+        setSearch(searchInput.trim());
+      }}>
+        <label className="search-field"><span className="sr-only">Search doors by ID, name or location</span>
+          <input value={searchInput} maxLength={160} onChange={(event) => setSearchInput(event.target.value)} placeholder="Search ID, name or location" />
+        </label>
+        <button className="secondary-button" type="submit">Search</button>
+        <label className="filter-field">Status
+          <select value={status} onChange={(event) => { setStatus(event.target.value as "" | DoorStatus); setCursors([null]); }}>
+            <option value="">All</option><option value="active">Active</option><option value="disabled">Inactive</option><option value="maintenance">Maintenance</option>
+          </select>
+        </label>
+        <button ref={refreshButton} className="secondary-button" type="button" onClick={refresh}>Refresh</button>
+      </form>
+      {error && <div className="login-error" role="alert">{error} <button type="button" onClick={refresh}>Retry</button></div>}
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Door ID</th><th>Name</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>{doors.map((door) => <tr key={door.id}>
+            <td className="mono">{door.id}{door.deviceId && <span className="department">{door.deviceId}</span>}</td>
+            <td><strong>{door.name}</strong></td><td>{door.location || "—"}</td>
+            <td><span className={`status ${door.status === "active" ? "active" : "inactive"}`}><span aria-hidden="true">●</span>{door.status === "active" ? "Active" : door.status === "disabled" ? "Inactive" : "Maintenance"}</span></td>
+            <td>{canEdit ? <div className="row-actions">
+              <button type="button" onClick={(event) => { openAction(event.currentTarget); setEditing(door); }}>Edit</button>
+              {door.status !== "disabled" && <button className="danger-link" type="button" onClick={(event) => { openAction(event.currentTarget); setDeactivating(door); }}>Deactivate</button>}
+            </div> : <span className="no-action">—</span>}</td>
+          </tr>)}</tbody>
+        </table>
+        {loading && <div className="empty-state" role="status">Loading doors…</div>}
+        {!loading && !error && doors.length === 0 && <div className="empty-state"><strong>No doors found</strong><span>Try a different search or status.</span></div>}
+      </div>
+      <footer className="table-footer">
+        <span>{loading ? "Loading…" : `Showing ${doors.length} doors on this page`}</span>
+        <span><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
+          {" "}Page {cursors.length}{" "}
+          <button type="button" disabled={loading || !nextCursor} onClick={() => nextCursor && setCursors((value) => [...value, nextCursor])}>Next</button></span>
+      </footer>
+      {canEdit && editing && <DoorForm key={editing.id} door={editing} saving={saving} error={actionError} uncertain={uncertain} onCancel={close} onSave={save} />}
+      {canEdit && deactivating && <ModalDialog labelId="deactivate-door-title" alert onCancel={close}>
+        <div className="modal confirm-modal">
+          <div className="warning-icon">!</div><h2 id="deactivate-door-title">Deactivate door?</h2>
+          <p>{deactivating.name} will be disabled, its registered device revoked, and outstanding credentials revoked on the server. Reactivation requires device provisioning.</p>
+          <p>Changes may not immediately reach an offline door; deactivation alone does not guarantee that it is secure.</p>
+          {actionError && <div className="login-error" role="alert">{actionError}</div>}
+          <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={close}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="danger-button" type="button" disabled={saving || uncertain} onClick={deactivate}>{saving ? "Deactivating…" : "Deactivate"}</button></div>
+        </div>
+      </ModalDialog>}
+      {message && <button className="toast" type="button" onClick={() => setMessage("")} aria-live="polite">✓ {message}</button>}
+    </main>
+  );
+}
+
+function DoorForm({ door, saving, error, uncertain, onCancel, onSave }: {
+  door: Door; saving: boolean; error: string; uncertain: boolean;
+  onCancel: () => void; onSave: (input: DoorUpdate) => void;
+}) {
+  const [name, setName] = useState(door.name);
+  const [location, setLocation] = useState(door.location ?? "");
+  const [validationError, setValidationError] = useState("");
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const changes: DoorUpdate = {};
+  if (name.trim() !== door.name) changes.name = name.trim();
+  if (location.trim() !== (door.location ?? "")) changes.location = location.trim();
+  const dirty = name !== door.name || location !== (door.location ?? "");
+  const cancel = () => {
+    if (saving) return;
+    if (uncertain || !dirty) onCancel();
+    else setDiscardOpen(true);
+  };
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (saving || uncertain || discardOpen) return;
+    if (!name.trim() || name.trim().length > 80) setValidationError("Name must be between 1 and 80 characters.");
+    else if (location.trim().length > 160) setValidationError("Location must be at most 160 characters.");
+    else if (Object.keys(changes).length) {
+      setValidationError("");
+      onSave(changes);
+    }
+  };
+  return <>
+    <ModalDialog labelId="door-form-title" onCancel={cancel} onBackdrop={cancel}>
+      <form className="modal form-modal" onSubmit={submit} noValidate>
+        <div className="modal-header"><div><span className="breadcrumb">Doors / Edit door</span><h2 id="door-form-title">Edit door</h2></div><button className="icon-button" type="button" aria-label="Close" disabled={saving} onClick={cancel}>×</button></div>
+        <p className="required-note">Fields marked * are required. Door identity and device provisioning cannot be changed here.</p>
+        <div className="form-grid">
+          <label>Door ID<input value={door.id} disabled /></label>
+          <label>Name *<input value={name} maxLength={80} disabled={saving} onChange={(event) => setName(event.target.value)} /></label>
+          <label>Location<input value={location} maxLength={160} disabled={saving} onChange={(event) => setLocation(event.target.value)} /></label>
+        </div>
+        {(validationError || error) && <div className="login-error" role="alert">{validationError || error}</div>}
+        <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={cancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain || Object.keys(changes).length === 0}>{saving ? "Saving…" : "Save door"}</button></div>
+      </form>
+    </ModalDialog>
+    {discardOpen && <ModalDialog labelId="discard-door-title" alert onCancel={() => setDiscardOpen(false)}><div className="modal confirm-modal"><div className="warning-icon">!</div><h2 id="discard-door-title">Discard changes?</h2><p>Your unsaved door changes will be lost.</p><div className="modal-actions"><button className="secondary-button" type="button" onClick={() => setDiscardOpen(false)}>Cancel</button><button className="danger-button" type="button" onClick={onCancel}>Discard changes</button></div></div></ModalDialog>}
+  </>;
+}

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { toApiLog, isLogId } from "./access-logs/access-logs.js";
-import { toApiDoor, validateDoorCreate, validateDoorUpdate } from "./doors/doors.js";
+import { createDoorHandlers, toApiDoor, validateDoorCreate, validateDoorUpdate } from "./doors/doors.js";
 import { decisionSeqOf, decodeCursor, encodeCursor, isTimestamp, readQuery } from "./lib/query.js";
 import { decodeCursor as decodeUserCursor } from "./users/validate.js";
 import { fromScheduleRule, toApiPermission, toScheduleRule, validatePermissionCreate, validatePermissionUpdate } from "./permissions/permissions.js";
@@ -21,6 +21,21 @@ const USER = "7a2e1d3f-9b4c-4d2f-8e6b-3c6f5a7b9d02";
 const DOOR = "3f44d780-d114-46ed-8d3d-10c0c086a87b";
 
 describe("door input", () => {
+  test("list applies literal search and status before the limit", async () => {
+    let captured;
+    const handlers = createDoorHandlers({ pool: { query: async (sql, values) => {
+      captured = { sql, values };
+      return { rows: [] };
+    } } });
+    const result = await handlers.list({ query: new URLSearchParams("q=Lab%25&status=maintenance&limit=1") });
+    assert.deepEqual(result.body.data, []);
+    assert.match(captured.sql, /d\.door_status = \$1/);
+    assert.match(captured.sql, /strpos\(lower\(d\.display_name\), lower\(\$2\)\)/);
+    assert.deepEqual(captured.values, ["maintenance", "Lab%", 2]);
+    await assert.rejects(handlers.list({ query: new URLSearchParams("status=bad") }), { code: "VALIDATION_FAILED" });
+    await assert.rejects(handlers.list({ query: new URLSearchParams(`q=${"x".repeat(161)}`) }), { code: "VALIDATION_FAILED" });
+  });
+
   test("create fills contract defaults and trims text", () => {
     assert.deepEqual(validateDoorCreate({ name: " Lab ", deviceId: "ACD-0001" }), {
       name: "Lab", location: null, deviceId: "ACD-0001", offlineMode: "enabled", rssiThreshold: -70, failMode: "fail_secure",

@@ -582,6 +582,14 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
+        - name: q
+          in: query
+          description: Case-insensitive literal search by door UUID, device ID, name or location.
+          schema: { type: string, maxLength: 160 }
+        - name: status
+          in: query
+          description: Filter by door status.
+          schema: { type: string, enum: [active, disabled, maintenance] }
         - name: online
           in: query
           description: Filter by current device connectivity

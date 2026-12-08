@@ -56,6 +56,18 @@ active dialog and restore it when the dialog closes.
 Door revocation sync is not yet integrated on `main`; disabling a user does not
 guarantee that an offline door immediately receives the change.
 
+## Door management
+
+The Doors page searches and filters the backend door list across all pages.
+Administrators can edit a door's name and location, or confirm deactivation.
+Deactivation revokes the registered device and outstanding credentials on the
+server, but may not immediately reach an offline door. A deactivated door
+requires device provisioning before reactivation.
+Registration, key handling, device replacement and reactivation are not
+available in the dashboard pending a secure provisioning workflow. The Viewer
+preview hides modification controls; backend authorization remains mandatory.
+If a write cannot be confirmed, close the dialog and refresh before retrying.
+
 ## Dashboard overview
 
 The Dashboard page loads a point-in-time summary and the five most recent access
