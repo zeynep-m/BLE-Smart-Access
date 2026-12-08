@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Image, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { LoginError } from "../auth/login";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -47,8 +47,12 @@ export function LoginScreen() {
   };
 
   return (
-    <View style={styles.screen}>
-      <View style={styles.content}>
+    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+      >
         <Image
           accessibilityLabel="BLE Smart Access logo"
           source={require("../../assets/logo.png")}
@@ -120,8 +124,8 @@ export function LoginScreen() {
         </View>
 
         <Text style={styles.securityNote}>Your access is protected by secure authentication.</Text>
-      </View>
-    </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -131,9 +135,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: "center",
     paddingHorizontal: 24,
+    paddingVertical: 24,
   },
   logo: {
     alignSelf: "center",
