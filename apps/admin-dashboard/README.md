@@ -5,6 +5,8 @@ Browser-based administration interface. Document the selected toolchain, setup, 
 ## Toolchain
 
 - React with Vite and TypeScript.
+- Development and tests require Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`
+  because of the jsdom test dependency.
 
 ## Development commands
 
@@ -95,6 +97,31 @@ session expiry requires signing in again; there is no token refresh.
 The dashboard opens the stream with a bearer token in the Authorization header,
 not the URL. Use HTTPS and configure proxies and access logs not to record
 authorization headers.
+
+## Assistant
+
+The floating Assistant panel sends each question to the authenticated backend
+`POST /api/v1/assistant/query`; it never calls the CE service directly. The
+backend must be configured to reach the analytics assistant, which must be
+configured to read backend logs. See the [CE analytics documentation](../../services/analytics-assistant/README.md).
+Questions are independent: each request omits a conversation ID, the CE service
+does not remember conversation history, and a new question replaces the previous
+answer. The panel shows the latest answer, returned rows and function names,
+warns when the grounding check fails or is missing, and keeps that one answer
+in memory only for the current signed-in session.
+The grounding check only compares numbers against function results; it is not
+a general guarantee of correctness. Time windows may use the latest recorded
+event as their reference, and records can include both credential decisions
+and door events.
+The panel is non-modal, so it can remain open while the dashboard is used.
+Closing it does not cancel an in-flight question; its result appears when the
+panel is reopened. The launcher is shown only in the Administrator role
+preview.
+
+The optional Gemini router sends questions to an external provider. Avoid
+including sensitive information in questions and review the service's
+deployment and data-handling settings. The assistant is advisory and read-only;
+it cannot control doors.
 
 The role preview selector is not an authorization control; the backend
 enforces administrator access.

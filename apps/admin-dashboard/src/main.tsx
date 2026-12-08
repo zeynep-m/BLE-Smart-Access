@@ -7,6 +7,7 @@ import { UsersView } from "./UsersView";
 import { AccessRecordsView } from "./AccessRecordsView";
 import { PermissionsView } from "./PermissionsView";
 import { DashboardView } from "./DashboardView";
+import { AssistantView } from "./AssistantView";
 import logo from "./assets/logo.png";
 
 type AdminRole = "Administrator" | "Viewer";
@@ -151,15 +152,16 @@ function App() {
 
         {activePage === "dashboard" ? (
           <DashboardView token={session.accessToken} onUnauthorized={handleUnauthorized} />
-        ) : activePage === "users" ? (
-          <UsersView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "permissions" ? (
           <PermissionsView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
-        ) : (
+        ) : activePage === "records" ? (
           <AccessRecordsView token={session.accessToken} onUnauthorized={handleUnauthorized} />
+        ) : (
+          <UsersView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         )}
       </div>
 
+      <AssistantView token={session.accessToken} onUnauthorized={handleUnauthorized} canUse={role === "Administrator"} />
     </div>
   );
 }
