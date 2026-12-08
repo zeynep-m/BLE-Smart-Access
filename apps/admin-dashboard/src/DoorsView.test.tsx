@@ -28,8 +28,10 @@ describe("DoorsView", () => {
     })));
     vi.stubGlobal("fetch", fetchMock);
     render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
-    expect(await screen.findByText("Inactive")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Deactivate" }));
+    const row = (await screen.findByText("Lab")).closest("tr");
+    if (!row) throw new Error("Door row not found");
+    expect(within(row).getByText("Inactive", { exact: false })).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Deactivate" }));
     expect(screen.getByRole("alertdialog", { name: "Deactivate door?" })).toBeTruthy();
   });
 
