@@ -61,8 +61,9 @@ connected door's status and a fresh challenge, asks the authenticated backend
 for a credential, and sends it only after response notifications are reported
 enabled and the reported MTU can hold the response. A timeout, disconnect,
 write error, or ambiguous response after sending is shown as an unknown outcome;
-the app never retries automatically. A new connection waits for any in-progress
-unlock to settle and clears the previous result. Credentials and challenges are
+the app never retries automatically. On iOS, terminal outcomes are announced
+for VoiceOver when Home is focused and the app is in the foreground. A new
+connection waits for any in-progress unlock to settle and clears the previous result. Credentials and challenges are
 not stored or logged. The backend can block another issuance while the previous
 credential is outstanding, even after a confirmed unlock. Until device log sync
 is available, this can mean waiting for the credential to expire (currently

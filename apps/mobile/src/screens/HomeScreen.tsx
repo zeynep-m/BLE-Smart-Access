@@ -1,7 +1,10 @@
+import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, ActivityIndicator, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { State } from "react-native-ble-plx";
 import { useDoorDiscovery } from "../ble/useDoorDiscovery";
+import type { UnlockOutcome } from "../ble/unlock";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Home">;
@@ -23,11 +26,37 @@ function bluetoothMessage(state: State): { title: string; detail: string } {
   }
 }
 
+function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {
+  switch (kind) {
+    case "working": return "Unlocking…";
+    case "granted": return "Device reported unlock";
+    case "denied": return "Access denied";
+    case "unknown": return "Outcome unknown";
+    case "error": return "Unlock unavailable";
+  }
+}
+
 export function HomeScreen({ navigation, route }: Props) {
   const {
     bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain,
     unlockEnabled, unlockState, unlockDoor,
   } = useDoorDiscovery();
+  const isFocused = useIsFocused();
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  const announced = useRef<UnlockOutcome | null>(null);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => setForeground(state === "active"));
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== "ios" || !isFocused || !foreground || !unlockState ||
+        unlockState.kind === "working" || announced.current === unlockState) return;
+    announced.current = unlockState;
+    AccessibilityInfo.announceForAccessibility(`${unlockTitle(unlockState.kind)}. ${unlockState.message}`);
+  }, [foreground, isFocused, unlockState]);
+
   const bluetooth = bluetoothMessage(bluetoothState);
   const ready = bluetoothState === State.PoweredOn && !bluetoothError;
   const canScan = connection.status === "idle" || connection.status === "error";
@@ -65,8 +94,7 @@ export function HomeScreen({ navigation, route }: Props) {
       {unlockState && (
         <View style={styles.connectionCard} accessibilityLiveRegion="polite">
           <Text style={styles.connectionTitle}>
-            {unlockState.kind === "working" ? "Unlocking…" : unlockState.kind === "granted" ? "Device reported unlock" :
-              unlockState.kind === "denied" ? "Access denied" : unlockState.kind === "unknown" ? "Outcome unknown" : "Unlock unavailable"}
+            {unlockTitle(unlockState.kind)}
           </Text>
           <Text style={styles.connectionDetail}>{unlockState.message}</Text>
         </View>
