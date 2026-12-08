@@ -61,7 +61,9 @@ guarantee that an offline door immediately receives the change.
 The Doors page searches and filters the backend door list across all pages.
 Administrators can edit a door's name and location, or confirm deactivation.
 Deactivation revokes the registered device and outstanding credentials on the
-server, but may not immediately reach an offline door. A deactivated door
+server, but may not immediately reach an offline door. Deactivation is also
+available for inactive doors because their registered device may still be active.
+A deactivated door
 requires device provisioning before reactivation.
 Registration, key handling, device replacement and reactivation are not
 available in the dashboard pending a secure provisioning workflow. The Viewer

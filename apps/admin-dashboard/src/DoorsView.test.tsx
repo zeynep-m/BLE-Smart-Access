@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DoorsView } from "./DoorsView";
 
@@ -22,6 +22,57 @@ afterEach(() => {
 });
 
 describe("DoorsView", () => {
+  it("allows administrators to deactivate an inactive door", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [{ ...door, status: "disabled" }], page: { nextCursor: null },
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
+    expect(await screen.findByText("Inactive")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Deactivate" }));
+    expect(screen.getByRole("alertdialog", { name: "Deactivate door?" })).toBeTruthy();
+  });
+
+  it.each(["save", "deactivate", "uncertain"] as const)("returns focus to Refresh after %s while the list reloads", async (action) => {
+    let resolveReload: (value: Response) => void = () => { throw new Error("Reload was not started"); };
+    let listRequests = 0;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+      if (init.method === "GET") {
+        listRequests += 1;
+        if (listRequests === 1) return Promise.resolve(list());
+        return new Promise<Response>((resolve) => { resolveReload = resolve; });
+      }
+      if (action === "uncertain") return Promise.reject(new TypeError("network error"));
+      if (init.method === "PATCH") return Promise.resolve(new Response(JSON.stringify({ ...door, name: "New lab" })));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
+    await screen.findByText("Lab");
+    if (action === "save") {
+      const edit = screen.getByRole("button", { name: "Edit" });
+      edit.focus();
+      fireEvent.click(edit);
+      fireEvent.change(screen.getByLabelText("Name *"), { target: { value: "New lab" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save door" }));
+    } else {
+      const deactivate = screen.getByRole("button", { name: "Deactivate" });
+      deactivate.focus();
+      fireEvent.click(deactivate);
+      const dialog = screen.getByRole("alertdialog", { name: "Deactivate door?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Deactivate" }));
+      if (action === "uncertain") {
+        fireEvent.click(await within(dialog).findByRole("button", { name: "Close and refresh" }));
+      }
+    }
+    await waitFor(() => expect(listRequests).toBe(2));
+    expect(screen.queryByText("Lab")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh" }));
+    await act(async () => { resolveReload(list()); });
+    expect(await screen.findByText("Lab")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Refresh" }));
+  });
+
   it("filters via the server and hides write actions in Viewer preview", async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(list()));
     vi.stubGlobal("fetch", fetchMock);

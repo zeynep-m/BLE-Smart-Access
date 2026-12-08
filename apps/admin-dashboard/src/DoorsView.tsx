@@ -61,6 +61,7 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
   }, [token, search, status, cursor, revision, onUnauthorized]);
 
   const refresh = () => {
+    if (returnFocus.current) returnFocus.current = refreshButton.current;
     setCursors([null]);
     setRevision((value) => value + 1);
   };
@@ -143,7 +144,7 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
             <td><span className={`status ${door.status === "active" ? "active" : "inactive"}`}><span aria-hidden="true">●</span>{door.status === "active" ? "Active" : door.status === "disabled" ? "Inactive" : "Maintenance"}</span></td>
             <td>{canEdit ? <div className="row-actions">
               <button type="button" onClick={(event) => { openAction(event.currentTarget); setEditing(door); }}>Edit</button>
-              {door.status !== "disabled" && <button className="danger-link" type="button" onClick={(event) => { openAction(event.currentTarget); setDeactivating(door); }}>Deactivate</button>}
+              <button className="danger-link" type="button" onClick={(event) => { openAction(event.currentTarget); setDeactivating(door); }}>Deactivate</button>
             </div> : <span className="no-action">—</span>}</td>
           </tr>)}</tbody>
         </table>
