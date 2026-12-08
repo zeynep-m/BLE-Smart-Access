@@ -4,6 +4,7 @@ import "./styles.css";
 import { dashboardTitle } from "./config";
 import { login, logout, type DashboardSession } from "./auth";
 import { UsersView } from "./UsersView";
+import { DoorsView } from "./DoorsView";
 import { AccessRecordsView } from "./AccessRecordsView";
 import { PermissionsView } from "./PermissionsView";
 import { DashboardView } from "./DashboardView";
@@ -69,9 +70,10 @@ function App() {
     setSession(null);
     setSessionExpired(true);
   }, []);
-  const [activePage, setActivePage] = useState<"dashboard" | "users" | "permissions" | "records">(() => {
+  const [activePage, setActivePage] = useState<"dashboard" | "users" | "doors" | "permissions" | "records">(() => {
     const hash = window.location.hash;
     if (hash === "#dashboard") return "dashboard";
+    if (hash === "#doors") return "doors";
     if (hash === "#permissions") return "permissions";
     if (hash === "#records") return "records";
     return "users";
@@ -80,6 +82,7 @@ function App() {
   useEffect(() => {
     const updatePageFromHash = () => {
       if (window.location.hash === "#dashboard") setActivePage("dashboard");
+      else if (window.location.hash === "#doors") setActivePage("doors");
       else if (window.location.hash === "#permissions") setActivePage("permissions");
       else if (window.location.hash === "#records") setActivePage("records");
       else setActivePage("users");
@@ -128,7 +131,7 @@ function App() {
         <nav className="nav">
           <a className={activePage === "dashboard" ? "active" : ""} href="#dashboard" aria-current={activePage === "dashboard" ? "page" : undefined} onClick={() => setActivePage("dashboard")}>Dashboard</a>
           <a className={activePage === "users" ? "active" : ""} href="#users" aria-current={activePage === "users" ? "page" : undefined} onClick={() => setActivePage("users")}>Users</a>
-          <a href="#doors">Doors</a>
+          <a className={activePage === "doors" ? "active" : ""} href="#doors" aria-current={activePage === "doors" ? "page" : undefined} onClick={() => setActivePage("doors")}>Doors</a>
           <a className={activePage === "permissions" ? "active" : ""} href="#permissions" aria-current={activePage === "permissions" ? "page" : undefined} onClick={() => setActivePage("permissions")}>Access Permissions</a>
           <a className={activePage === "records" ? "active" : ""} href="#records" aria-current={activePage === "records" ? "page" : undefined} onClick={() => setActivePage("records")}>Access Records</a>
         </nav>
@@ -145,13 +148,15 @@ function App() {
 
       <div className="workspace">
         <header className="topbar">
-          <div><span className="breadcrumb">Home / {activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</span><h1>{activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</h1></div>
+          <div><span className="breadcrumb">Home / {activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "doors" ? "Doors" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</span><h1>{activePage === "dashboard" ? "Dashboard" : activePage === "users" ? "Users" : activePage === "doors" ? "Doors" : activePage === "permissions" ? "Access Permissions" : "Access Records"}</h1></div>
           <select className="role-chip role-select" value={role} onChange={(event) => setRole(event.target.value as AdminRole)} aria-label="Preview role"><option>Administrator</option><option>Viewer</option></select>
         </header>
         <div className="demo-notice" role="note">The role preview only changes dashboard controls. The backend enforces administrator access.</div>
 
         {activePage === "dashboard" ? (
           <DashboardView token={session.accessToken} onUnauthorized={handleUnauthorized} />
+        ) : activePage === "doors" ? (
+          <DoorsView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "permissions" ? (
           <PermissionsView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "records" ? (

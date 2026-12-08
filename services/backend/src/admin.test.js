@@ -186,6 +186,28 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       assert.equal((await call("GET", "/api/v1/doors?online=maybe")).status, 400);
     });
 
+    test("search and status filters apply before pagination", async () => {
+      const query = encodeURIComponent(tag);
+      const first = await call("GET", `/api/v1/doors?q=${query}&status=active&limit=1`);
+      assert.equal(first.status, 200);
+      assert.equal(first.body.data.length, 1);
+      assert.ok(first.body.page.nextCursor);
+      const next = await call("GET", `/api/v1/doors?q=${query}&status=active&limit=1&cursor=${encodeURIComponent(first.body.page.nextCursor)}`);
+      assert.equal(next.body.data.length, 1);
+      assert.notEqual(next.body.data[0].id, first.body.data[0].id);
+      assert.ok(next.body.data[0].name.includes(tag));
+      const byDevice = await call("GET", `/api/v1/doors?q=${deviceRef(0)}`);
+      assert.ok(byDevice.body.data.some((item) => item.id === door.id));
+      const byId = await call("GET", `/api/v1/doors?q=${door.id}`);
+      assert.ok(byId.body.data.some((item) => item.id === door.id));
+      const byLocation = await call("GET", "/api/v1/doors?q=BUILDING%20B");
+      assert.ok(byLocation.body.data.some((item) => item.id === door.id));
+      const literal = await call("GET", "/api/v1/doors?q=%25");
+      assert.ok(!literal.body.data.some((item) => doorIds.includes(item.id)));
+      assert.equal((await call("GET", "/api/v1/doors?status=invalid")).status, 400);
+      assert.equal((await call("GET", `/api/v1/doors?q=${"x".repeat(161)}`)).status, 400);
+    });
+
     test("forged cursors and impossible dates are 400, never a database error (review of #36)", async () => {
       const forge = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
       const cursors = [
@@ -238,6 +260,10 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       assert.equal((await call("DELETE", `/api/v1/doors/${door.id}`)).status, 204);
       const after = await call("GET", `/api/v1/doors/${door.id}`);
       assert.equal(after.body.status, "disabled");
+      const disabled = await call("GET", `/api/v1/doors?q=${door.id}&status=disabled`);
+      assert.ok(disabled.body.data.some((item) => item.id === door.id));
+      const active = await call("GET", `/api/v1/doors?q=${door.id}&status=active`);
+      assert.ok(!active.body.data.some((item) => item.id === door.id));
       const { rows } = await pool.query(
         "SELECT count(*)::int AS active FROM door_devices WHERE door_id = $1 AND device_status = 'active'", [door.id]);
       assert.equal(rows[0].active, 0);
