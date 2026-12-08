@@ -150,4 +150,17 @@ test("a new connection clears the previous result without hiding an interrupted 
   render().connectDoor(doorA);
   assert.equal(connections.length, 3);
   assert.equal(render().unlockState, null);
+
+  const repeatedOutcome = { kind: "unknown", message: "Check the door." };
+  render().unlockDoor();
+  resolveUnlock(repeatedOutcome);
+  await tick();
+  const firstOutcome = render().unlockState;
+  assert.equal(firstOutcome.message, repeatedOutcome.message);
+  render().unlockDoor();
+  resolveUnlock(repeatedOutcome);
+  await tick();
+  const secondOutcome = render().unlockState;
+  assert.equal(secondOutcome.message, firstOutcome.message);
+  assert.notStrictEqual(secondOutcome, firstOutcome);
 });

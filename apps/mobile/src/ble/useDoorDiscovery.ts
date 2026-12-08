@@ -157,7 +157,7 @@ export function useDoorDiscovery() {
       setUnlockState({ kind: "working", message: "Requesting access and waiting for the device…" });
       const finish = (outcome: UnlockOutcome) => {
         unlockInProgress.current = false;
-        if (mounted.current) setUnlockState(outcome);
+        if (mounted.current) setUnlockState({ ...outcome });
       };
       void connectionController.unlock(getSessionSignal()).then(
         finish,
