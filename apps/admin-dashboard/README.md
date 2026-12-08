@@ -5,6 +5,8 @@ Browser-based administration interface. Document the selected toolchain, setup, 
 ## Toolchain
 
 - React with Vite and TypeScript.
+- Development and tests require Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`
+  because of the jsdom test dependency.
 
 ## Development commands
 
