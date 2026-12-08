@@ -3,11 +3,11 @@
 | Target (report Section 7.2 / CE WBS) | Where it is tested | Status |
 |---|---|---|
 | **Authentication** | | |
-| Replay resistance: 0 successful entries over ≥ 50 replays (in window, after expiry, after rotation, other door) | `services/security/tests/test_door.py::test_replay_suite_zero_successful_replays_in_50_cases` | ✅ simulator · repeat on hardware (CE-T21) |
+| Replay resistance: 0 successful entries over ≥ 50 replays (in window, after expiry, after rotation, other door) | `services/security/tests/test_door.py::test_replay_suite_zero_successful_replays_in_50_cases` | ✅ simulator · board: 7 of 7 replayed or stale requests refused (5 replays, 2 challenges older than 60 s, [results](ce-door-measurements.md)); the 50-case set not yet run on the board (CE-T21) |
 | Every door check rejects with its own reason | `test_door.py`, `firmware/esp32-c3/host_test` (61 steps + fetch tag + signed ack; C agrees with Python step by step) | ✅ |
 | Man-in-the-middle on BLE and on the door's Wi-Fi: changed, spliced, delayed, redirected, copied credentials; tampered or replayed revocation lists and log batches | `services/security/tests/test_mitm.py`, [results](ce-mitm-tests.md) | ✅ simulator (incl. forged and replayed log-upload acks, OQ-13 fixed) · unchanged relay near the door bounded only by RSSI and 60 s · repeat on hardware (CE-T21) |
 | Door-side verification < 50 ms (crypto timing on the ESP32-C3) | `esp_timer` around `ce_verify()` on the board, 20 unlocks, [results](ce-door-measurements.md) | ✅ mean 322.8 µs (322–331 µs) at 160 MHz |
-| Proximity: ≥ 95 % accepted at the intended distance, ≥ 95 % rejected at 2× | threshold logic tested; door-side RSSI measured at 0.5/1/2/3 m with a laptop client, [results](ce-door-measurements.md) | ⚠️ 0.5 m vs ≥ 1 m separable, 1 m vs 3 m not; threshold still to be set with a phone at the installed door (OQ-9) |
+| Proximity: ≥ 95 % accepted at the intended distance, ≥ 95 % rejected at 2× | threshold logic tested; door-side RSSI measured at 0.5/1/2/3 m with a laptop client and with a phone, [results](ce-door-measurements.md) | ⚠️ phone, 3-sample mean: no threshold meets both targets; best −54 dBm (96 % accepted at 0.5 m, 88 % rejected at 1 m); not enforced yet (OQ-9) |
 | **Policy** | | |
 | Decision and reason code for every request | `services/security/tests/test_policy.py` | ✅ |
 | 60 s credential, door-bound | `test_policy.py`, `test_door.py::test_freshness_window...` | ✅ |

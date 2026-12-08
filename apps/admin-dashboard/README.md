@@ -5,6 +5,8 @@ Browser-based administration interface. Document the selected toolchain, setup, 
 ## Toolchain
 
 - React with Vite and TypeScript.
+- Development and tests require Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`
+  because of the jsdom test dependency.
 
 ## Development commands
 
@@ -54,6 +56,31 @@ active dialog and restore it when the dialog closes.
 Door revocation sync is not yet integrated on `main`; disabling a user does not
 guarantee that an offline door immediately receives the change.
 
+## Door management
+
+The Doors page searches and filters the backend door list across all pages.
+Administrators can edit a door's name and location, or confirm deactivation.
+Deactivation revokes the registered device and outstanding credentials on the
+server, but may not immediately reach an offline door. Deactivation is also
+available for inactive doors because their registered device may still be active.
+A deactivated door
+requires device provisioning before reactivation.
+Registration, key handling, device replacement and reactivation are not
+available in the dashboard pending a secure provisioning workflow. The Viewer
+preview hides modification controls; backend authorization remains mandatory.
+If a write cannot be confirmed, close the dialog and refresh before retrying.
+
+## Dashboard overview
+
+The Dashboard page loads a point-in-time summary and the five most recent access
+records. Refresh reloads both; the overview is not a live stream. Today's counts
+use the browser's local calendar day and include both credential decisions and
+door events. The two sources may represent the same attempt and a granted
+decision does not establish that a door unlocked. Recovered events may use
+receipt time when the access time is unknown. Active permissions have active
+status and are within their validity dates; schedules and other access checks
+are not evaluated. Active doors are not necessarily online.
+
 ## Permission management
 
 The Access Permissions page lists non-revoked grants from `/api/v1/permissions`,
@@ -84,6 +111,31 @@ session expiry requires signing in again; there is no token refresh.
 The dashboard opens the stream with a bearer token in the Authorization header,
 not the URL. Use HTTPS and configure proxies and access logs not to record
 authorization headers.
+
+## Assistant
+
+The floating Assistant panel sends each question to the authenticated backend
+`POST /api/v1/assistant/query`; it never calls the CE service directly. The
+backend must be configured to reach the analytics assistant, which must be
+configured to read backend logs. See the [CE analytics documentation](../../services/analytics-assistant/README.md).
+Questions are independent: each request omits a conversation ID, the CE service
+does not remember conversation history, and a new question replaces the previous
+answer. The panel shows the latest answer, returned rows and function names,
+warns when the grounding check fails or is missing, and keeps that one answer
+in memory only for the current signed-in session.
+The grounding check only compares numbers against function results; it is not
+a general guarantee of correctness. Time windows may use the latest recorded
+event as their reference, and records can include both credential decisions
+and door events.
+The panel is non-modal, so it can remain open while the dashboard is used.
+Closing it does not cancel an in-flight question; its result appears when the
+panel is reopened. The launcher is shown only in the Administrator role
+preview.
+
+The optional Gemini router sends questions to an external provider. Avoid
+including sensitive information in questions and review the service's
+deployment and data-handling settings. The assistant is advisory and read-only;
+it cannot control doors.
 
 The role preview selector is not an authorization control; the backend
 enforces administrator access.

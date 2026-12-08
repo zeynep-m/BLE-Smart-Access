@@ -136,11 +136,21 @@ const DOOR_KEY = /^[0-9a-f]{64}$/;
 export function createDoorHandlers({ pool, ce = createCeClient() }) {
   return {
     async list({ query }) {
-      const q = readQuery(query, { online: "boolean" });
+      const q = readQuery(query, { online: "boolean", status: STATUSES });
+      const search = query.get("q")?.trim() || null;
+      if (search && search.length > 160) throw validationFailed([{ field: "q", issue: "must be at most 160 characters" }]);
       const p = params();
       const where = [];
       if (q.cursor) where.push(`(d.created_at, d.door_id) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
       if (q.online !== null) where.push(`online = ${p.add(q.online)}`);
+      if (q.status !== null) where.push(`d.door_status = ${p.add(q.status)}`);
+      if (search) {
+        const term = p.add(search);
+        where.push(`(strpos(lower(d.door_id::text), lower(${term})) > 0 OR
+          strpos(lower(d.display_name), lower(${term})) > 0 OR
+          strpos(lower(coalesce(d.location_label, '')), lower(${term})) > 0 OR
+          strpos(lower(coalesce(d.device_ref, '')), lower(${term})) > 0)`);
+      }
       const { rows } = await pool.query(
         `SELECT d.*, ${cursorTime("d.created_at")} AS cursor_time FROM (${DOOR_SELECT}) AS d ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY d.created_at DESC, d.door_id DESC LIMIT ${p.add(q.limit + 1)}`,

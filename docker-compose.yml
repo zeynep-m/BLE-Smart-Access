@@ -28,5 +28,25 @@ services:
       timeout: 5s
       retries: 10
 
+  score-job:
+    build: ./services/analytics-assistant
+    restart: unless-stopped
+    profiles: ["analytics"]
+    # Only what score_job needs; the rest of .env (DB password, JWT secret) stays out of this container.
+    environment:
+      CE_BACKEND_URL: ${CE_BACKEND_URL:-http://host.docker.internal:3000}
+      CE_CLIENT_ID: ${CE_CLIENT_ID:-ce-risk}
+      CE_CLIENT_SECRET: ${CE_CLIENT_SECRET:-}   # set it in .env (see .env.example)
+      CE_ALARM_SHARE: ${CE_ALARM_SHARE:-0.05}
+      CE_DOOR_ALARM_SHARE: ${CE_DOOR_ALARM_SHARE:-}
+      CE_SCORE_STATE: /state/score_state.json
+    # The backend runs on the host (see .env.example); this name works on Docker Desktop and Linux.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["sh", "-c", "while true; do python -m ce_analytics.score_job; sleep 900; done"]
+    volumes:
+      - score-state:/state
+
 volumes:
   postgres-data:
+  score-state:
