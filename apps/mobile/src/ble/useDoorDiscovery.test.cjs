@@ -60,6 +60,7 @@ test("a new connection clears the previous result without hiding an interrupted 
   let hookIndex = 0;
   let firstRender = true;
   let resolveUnlock;
+  let reportPendingWrite;
   const session = new AbortController();
   const react = {
     useCallback: (callback) => callback,
@@ -95,7 +96,10 @@ test("a new connection clears the previous result without hiding an interrupted 
       },
       disconnect: async () => onChange({ status: "idle", door: null, error: null }),
       dispose: async () => {},
-      unlock: () => new Promise((resolve) => { resolveUnlock = resolve; }),
+      unlock: (_signal, onPendingWrite) => new Promise((resolve) => {
+        resolveUnlock = resolve;
+        reportPendingWrite = onPendingWrite;
+      }),
     }) },
     "./identity": {},
     "./permissions": {
@@ -140,13 +144,17 @@ test("a new connection clears the previous result without hiding an interrupted 
   assert.equal(render().unlockState, null);
 
   render().unlockDoor();
+  reportPendingWrite({ kind: "unknown", message: "Check the door." });
+  assert.equal(render().unlockState.kind, "unknown");
+  assert.match(render().unlockState.message, /waiting for the bluetooth write/i);
+  assert.equal(render().unlockBusy, true);
   render().disconnectDoor();
   render().connectDoor(doorA);
   assert.equal(connections.length, 2);
-  assert.equal(render().unlockState.kind, "working");
   resolveUnlock({ kind: "unknown", message: "Check the door." });
   await tick();
   assert.equal(render().unlockState.kind, "unknown");
+  assert.equal(render().unlockBusy, false);
   render().connectDoor(doorA);
   assert.equal(connections.length, 3);
   assert.equal(render().unlockState, null);
@@ -163,4 +171,80 @@ test("a new connection clears the previous result without hiding an interrupted 
   const secondOutcome = render().unlockState;
   assert.equal(secondOutcome.message, firstOutcome.message);
   assert.notStrictEqual(secondOutcome, firstOutcome);
+});
+
+test("a new Bluetooth manager waits for the previous controller to finish cleanup", async () => {
+  const source = readFileSync(path.join(__dirname, "useDoorDiscovery.ts"), "utf8");
+  const javascript = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const exports = {};
+  const events = [];
+  let releaseCleanup;
+  const cleanup = new Promise((resolve) => { releaseCleanup = resolve; });
+  let react;
+  const reactProxy = {
+    useCallback: (...args) => react.useCallback(...args),
+    useEffect: (...args) => react.useEffect(...args),
+    useRef: (...args) => react.useRef(...args),
+    useState: (...args) => react.useState(...args),
+  };
+  const imports = {
+    "@react-navigation/native": { useIsFocused: () => true, useFocusEffect: () => {} },
+    "react-native": {
+      AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+      Platform: { OS: "ios" },
+    },
+    "react-native-ble-plx": {
+      State: { Unknown: "unknown" },
+      BleManager: class {
+        constructor() { events.push("create"); }
+        destroy() { events.push("destroy"); }
+      },
+    },
+    "../auth/AuthProvider": { useAuth: () => ({ authenticatedPost() {}, getSessionSignal() {} }) },
+    "./connection": {},
+    "./discovery": { createDiscoveryController: () => ({ dispose: async () => {} }) },
+    "./doorConnection": { createDoorConnectionController: () => ({ dispose: () => cleanup }) },
+    "./identity": {},
+    "./permissions": { isBluetoothReady: () => false, observeBluetoothState: () => () => {} },
+    "./scanner": {},
+    "./unlockAdapter": {},
+  };
+  vm.runInNewContext(javascript, {
+    exports,
+    process: { env: {} },
+    require: (name) => name === "react" ? reactProxy : imports[name],
+  });
+  const mount = () => {
+    const effects = [];
+    const states = [];
+    react = {
+      useCallback: (callback) => callback,
+      useEffect: (effect) => effects.push(effect),
+      useRef: (initial) => ({ current: initial }),
+      useState: (initial) => {
+        const index = states.length;
+        states.push(initial);
+        return [initial, (value) => { states[index] = value; }];
+      },
+    };
+    exports.useDoorDiscovery();
+    const cleanups = effects.map((effect) => effect());
+    return { states, unmount: () => cleanups.forEach((stop) => stop?.()) };
+  };
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  const first = mount();
+  await tick();
+  assert.deepEqual(events, ["create"]);
+  first.unmount();
+  const second = mount();
+  await tick();
+  assert.deepEqual(events, ["create"]);
+  assert.ok(second.states.some((value) => typeof value === "string" && value.includes("Waiting for Bluetooth cleanup")));
+  releaseCleanup();
+  await tick();
+  assert.deepEqual(events, ["create", "destroy", "create"]);
+  second.unmount();
+  await tick();
 });

@@ -61,7 +61,10 @@ connected door's status and a fresh challenge, asks the authenticated backend
 for a credential, and sends it only after response notifications are reported
 enabled and the reported MTU can hold the response. A timeout, disconnect,
 write error, or ambiguous response after sending is shown as an unknown outcome;
-the app never retries automatically. On iOS, terminal outcomes are announced
+the app never retries automatically. If a Bluetooth write is still pending when
+the outcome becomes unknown, another attempt or connection is blocked until the
+write settles, including during app Bluetooth cleanup. If it never finishes,
+stop testing and check the door. On iOS, terminal outcomes are announced
 for VoiceOver when Home is focused and the app is in the foreground. A new
 connection waits for any in-progress unlock to settle and clears the previous result. Credentials and challenges are
 not stored or logged. The backend can block another issuance while the previous

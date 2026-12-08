@@ -7,8 +7,9 @@ const credential = "A".repeat(107);
 const encoded = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
 const deferred = () => {
   let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 };
 
 function fixture(overrides = {}) {
@@ -181,6 +182,36 @@ test("a response before the write completes cannot finish the attempt early", as
   await tick();
   f.result(granted);
   controller.abort();
-  assert.equal((await result).kind, "unknown");
   pendingWrite.resolve();
+  assert.equal((await result).kind, "unknown");
 });
+
+for (const interruption of ["timeout", "abort", "notification", "malformed"]) {
+  test(`${interruption} reports unknown but keeps the attempt and monitor until the write settles`, async () => {
+    const pendingWrite = deferred();
+    const reported = deferred();
+    const f = fixture({
+      write: () => pendingWrite.promise,
+      responseTimeoutMs: 20,
+      onPendingWrite: (outcome) => reported.resolve(outcome),
+    });
+    const controller = new AbortController();
+    let finished = false;
+    const result = unlockDoor(7, controller.signal, f.deps).then((outcome) => {
+      finished = true;
+      return outcome;
+    });
+    await tick();
+    if (interruption === "abort") controller.abort();
+    if (interruption === "notification") f.fail();
+    if (interruption === "malformed") f.result({ ...granted, reason: "invalid" });
+    assert.equal((await reported.promise).kind, "unknown");
+    assert.equal(finished, false);
+    assert.equal(f.removed, 0);
+    f.result(granted);
+    if (interruption === "notification") pendingWrite.reject(Error("late write failure"));
+    else pendingWrite.resolve();
+    assert.equal((await result).kind, "unknown");
+    assert.equal(f.removed, 1);
+  });
+}

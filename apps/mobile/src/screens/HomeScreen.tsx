@@ -39,7 +39,7 @@ function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {
 export function HomeScreen({ navigation, route }: Props) {
   const {
     bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain,
-    unlockEnabled, unlockState, unlockDoor,
+    unlockEnabled, unlockBusy, unlockState, unlockDoor,
   } = useDoorDiscovery();
   const isFocused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
@@ -60,7 +60,7 @@ export function HomeScreen({ navigation, route }: Props) {
   const bluetooth = bluetoothMessage(bluetoothState);
   const ready = bluetoothState === State.PoweredOn && !bluetoothError;
   const canScan = connection.status === "idle" || connection.status === "error";
-  const canConnect = canScan && unlockState?.kind !== "working";
+  const canConnect = canScan && !unlockBusy;
   const status = bluetoothError ?? (!ready ? bluetooth.detail :
     discovery.error ?? (discovery.status === "scanning"
       ? "Searching for access devices…"
@@ -114,10 +114,10 @@ export function HomeScreen({ navigation, route }: Props) {
           </Text>
           {unlockEnabled && connection.status === "connected" && (
             <Pressable onPress={unlockDoor} accessibilityRole="button"
-              disabled={unlockState?.kind === "working"}
-              accessibilityState={{ disabled: unlockState?.kind === "working" }}
+              disabled={unlockBusy}
+              accessibilityState={{ disabled: unlockBusy }}
               style={styles.scanButton}>
-              <Text style={styles.scanButtonText}>{unlockState?.kind === "working" ? "Request in progress" : "Unlock test device"}</Text>
+              <Text style={styles.scanButtonText}>{unlockBusy ? "Request in progress" : "Unlock test device"}</Text>
             </Pressable>
           )}
           {(connection.status === "connecting" || connection.status === "connected" || connection.status === "cleanup-error") && (
@@ -148,7 +148,7 @@ export function HomeScreen({ navigation, route }: Props) {
       <Text style={styles.disclaimer}>
         Results are from the current or last scan and may no longer be nearby. Advertised identifiers and names are not proof of identity or authorization.
       </Text>
-      {canScan && unlockState?.kind === "working" && (
+      {canScan && unlockBusy && (
         <Text style={styles.disclaimer}>Wait for the unlock result before connecting to another device.</Text>
       )}
       {discovery.doors.map((door) => (

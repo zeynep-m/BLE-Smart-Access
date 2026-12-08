@@ -13,6 +13,7 @@ type Dependencies = {
   requestId: () => string;
   subscribe: (onValue: (value: string | null) => void, onError: () => void) => Subscription;
   write: (payload: string) => Promise<void>;
+  onPendingWrite?: (outcome: UnlockOutcome) => void;
   issueTimeoutMs?: number;
   responseTimeoutMs?: number;
 };
@@ -84,6 +85,7 @@ export async function unlockDoor(
   let settle: ((outcome: UnlockOutcome) => void) | undefined;
   let currentRequestId = "";
   let writeCompleted = false;
+  let writeSettled = false;
   let receivedResult: UnlockOutcome | null = null;
   const cancelled = () => {
     if (signal.aborted) throw new Error("cancelled");
@@ -178,14 +180,27 @@ export async function unlockDoor(
       timeout = setTimeout(() => resolve(UNKNOWN), deps.responseTimeoutMs ?? 5_000);
     });
     writeStarted = true;
-    void deps.write(payload).then(
+    const write = deps.write(payload).then(
       () => {
+        writeSettled = true;
         writeCompleted = true;
         if (receivedResult) settle?.(receivedResult);
       },
-      () => settle?.(UNKNOWN),
+      () => {
+        writeSettled = true;
+        settle?.(UNKNOWN);
+      },
     );
-    return await result;
+    const outcome = await result;
+    if (!writeSettled) {
+      try {
+        deps.onPendingWrite?.(outcome);
+      } catch {
+        console.warn("Could not display the pending Bluetooth write warning.");
+      }
+      await write;
+    }
+    return outcome;
   } catch {
     return writeStarted ? UNKNOWN : signal.aborted ? CANCELLED : FAILED;
   } finally {

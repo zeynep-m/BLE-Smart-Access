@@ -15,7 +15,7 @@ type Dependencies<Device> = {
   readChallenge: (device: Device) => Promise<unknown>;
   watchDisconnect: (deviceId: string, callback: (error: unknown) => void) => () => void;
   disconnect: (deviceId: string) => Promise<void>;
-  unlock?: (device: Device, door: DiscoveredDoor, signal: AbortSignal) => Promise<UnlockOutcome>;
+  unlock?: (device: Device, door: DiscoveredDoor, signal: AbortSignal, onPendingWrite?: (outcome: UnlockOutcome) => void) => Promise<UnlockOutcome>;
   onChange: (state: DoorConnectionState) => void;
   onError: (error: unknown) => void;
 };
@@ -64,6 +64,7 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
   let activeDoor: DiscoveredDoor | null = null;
   let activeDevice: Device | null = null;
   let unlockAbort: AbortController | null = null;
+  let unlockFinished: Promise<void> | null = null;
   let attemptAbort: AbortController | null = null;
   let attempt: ConnectionAttempt | null = null;
   let unwatch: (() => void) | null = null;
@@ -218,10 +219,13 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
     generation++;
     unlockAbort?.abort();
     attemptAbort?.abort();
-    return enqueue(cleanup);
+    return enqueue(async () => {
+      await cleanup();
+      await unlockFinished;
+    });
   };
 
-  const unlock = async (sessionSignal: AbortSignal): Promise<UnlockOutcome> => {
+  const unlock = async (sessionSignal: AbortSignal, onPendingWrite?: (outcome: UnlockOutcome) => void): Promise<UnlockOutcome> => {
     if (disposed || state.status !== "connected" || !activeDoor || !activeDevice ||
         !deps.unlock || unlockAbort || sessionSignal.aborted) {
       return { kind: "error", message: "Connect to a ready door and sign in before unlocking." };
@@ -232,10 +236,15 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
     sessionSignal.addEventListener("abort", abort);
     if (sessionSignal.aborted) abort();
     try {
-      return await deps.unlock(activeDevice, activeDoor, attempt.signal);
+      const operation = deps.unlock(activeDevice, activeDoor, attempt.signal, onPendingWrite);
+      unlockFinished = operation.then(() => undefined, () => undefined);
+      return await operation;
     } finally {
       sessionSignal.removeEventListener("abort", abort);
-      if (unlockAbort === attempt) unlockAbort = null;
+      if (unlockAbort === attempt) {
+        unlockAbort = null;
+        unlockFinished = null;
+      }
     }
   };
 

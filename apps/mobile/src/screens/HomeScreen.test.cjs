@@ -12,6 +12,7 @@ function createScreen(platform) {
   let focused = true;
   let appStateListener;
   let unlockState = null;
+  let unlockBusy = false;
   const jsx = (type, props) => ({ type, props });
   const imports = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -50,7 +51,7 @@ function createScreen(platform) {
       bluetoothState: "on", bluetoothError: null,
       discovery: { status: "complete", doors: [], error: null },
       connection: { status: "connected", door: { doorBleId: 1 }, error: null },
-      unlockEnabled: true, unlockState,
+      unlockEnabled: true, unlockState, unlockBusy,
     }) },
   };
   const source = readFileSync(path.join(__dirname, "HomeScreen.tsx"), "utf8");
@@ -72,6 +73,7 @@ function createScreen(platform) {
   return {
     announcements, render,
     setOutcome: (outcome) => { unlockState = outcome; },
+    setBusy: (value) => { unlockBusy = value; },
     setFocused: (value) => { focused = value; },
     setAppState: (value) => appStateListener(value),
   };
@@ -124,4 +126,23 @@ test("does not issue explicit announcements on Android", () => {
   screen.setOutcome({ kind: "unknown", message: "Check the door." });
   screen.render();
   assert.deepEqual(screen.announcements, []);
+});
+
+test("keeps the unlock button disabled when the outcome is unknown but the write is pending", () => {
+  const screen = createScreen("ios");
+  screen.setOutcome({ kind: "unknown", message: "Check the door." });
+  screen.setBusy(true);
+  const tree = screen.render();
+  const elements = [];
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Pressable") elements.push(node);
+    const children = node.props?.children;
+    (Array.isArray(children) ? children : [children]).forEach(visit);
+  };
+  visit(tree);
+  const button = elements.find((element) => element.props.children?.props?.children === "Request in progress");
+  assert.ok(button);
+  assert.equal(button.props.disabled, true);
+  assert.equal(button.props.accessibilityState.disabled, true);
 });

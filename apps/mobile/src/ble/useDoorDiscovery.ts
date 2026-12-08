@@ -17,6 +17,7 @@ type ConnectionController = ReturnType<typeof createDoorConnectionController<Dev
 const initialDiscovery: DiscoveryState = { status: "idle", doors: [], error: null };
 const initialConnection: DoorConnectionState = { status: "idle", door: null, error: null };
 let managerCleanup = Promise.resolve();
+let managerCleanupPending = false;
 
 export function useDoorDiscovery() {
   const { authenticatedPost, getSessionSignal } = useAuth();
@@ -31,6 +32,7 @@ export function useDoorDiscovery() {
   const connectionRef = useRef<ConnectionController | null>(null);
   const mounted = useRef(true);
   const unlockInProgress = useRef(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockState, setUnlockState] = useState<UnlockOutcome | { kind: "working"; message: string } | null>(null);
   const unlockEnabled = Platform.OS === "ios" && process.env.EXPO_PUBLIC_ENABLE_BENCH_UNLOCK === "true";
 
@@ -56,8 +58,12 @@ export function useDoorDiscovery() {
 
     const initialize = async () => {
       try {
+        if (managerCleanupPending) {
+          setBluetoothError("Waiting for Bluetooth cleanup. If it does not finish, stop testing and check the door.");
+        }
         await managerCleanup;
         if (!active) return;
+        setBluetoothError(null);
         manager = new BleManager();
         const currentManager = manager;
         discoveryController = createDiscoveryController<Device>({
@@ -90,8 +96,8 @@ export function useDoorDiscovery() {
             return () => subscription.remove();
           },
           disconnect: (deviceId) => disconnectAccessDevice(currentManager, deviceId),
-          unlock: (device, door, signal) =>
-            unlockConnectedDoor(currentManager, device, door.doorBleId, authenticatedPost, signal),
+          unlock: (device, door, signal, onPendingWrite) =>
+            unlockConnectedDoor(currentManager, device, door.doorBleId, authenticatedPost, signal, onPendingWrite),
           onChange: (state) => { if (active) setConnection(state); },
           onError: (error) => console.warn("Bluetooth door connection error", error),
         });
@@ -123,7 +129,10 @@ export function useDoorDiscovery() {
         const currentManager = manager;
         const stopped = discoveryController?.dispose() ?? Promise.resolve();
         const disconnected = doorController?.dispose() ?? Promise.resolve();
-        managerCleanup = Promise.all([stopped, disconnected]).then(() => currentManager.destroy());
+        managerCleanupPending = true;
+        managerCleanup = Promise.all([stopped, disconnected])
+          .then(() => currentManager.destroy())
+          .finally(() => { managerCleanupPending = false; });
         void managerCleanup.catch((error: unknown) => console.warn("Bluetooth cleanup failed", error));
       }
     };
@@ -149,17 +158,27 @@ export function useDoorDiscovery() {
     discovery,
     connection,
     unlockEnabled,
+    unlockBusy,
     unlockState,
     unlockDoor: () => {
       if (!unlockEnabled || !connectionController || !isFocused || !foreground ||
           bluetoothError || !isBluetoothReady(bluetoothState) || unlockInProgress.current) return;
       unlockInProgress.current = true;
+      setUnlockBusy(true);
       setUnlockState({ kind: "working", message: "Requesting access and waiting for the device…" });
       const finish = (outcome: UnlockOutcome) => {
         unlockInProgress.current = false;
-        if (mounted.current) setUnlockState({ ...outcome });
+        if (mounted.current) {
+          setUnlockBusy(false);
+          setUnlockState({ ...outcome });
+        }
       };
-      void connectionController.unlock(getSessionSignal()).then(
+      void connectionController.unlock(getSessionSignal(), (outcome) => {
+        if (mounted.current) setUnlockState({
+          ...outcome,
+          message: `${outcome.message} Waiting for the Bluetooth write to finish before another attempt. If it does not finish, stop testing.`,
+        });
+      }).then(
         finish,
         () => finish({ kind: "unknown", message: "The unlock result is unknown. Check the door before trying again." }),
       );
