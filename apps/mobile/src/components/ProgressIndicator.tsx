@@ -23,7 +23,7 @@ export function ProgressIndicator({ label }: { label: string }) {
   }, []);
 
   if (reduceMotion) {
-    return <View accessibilityRole="progressbar" accessibilityLabel={label}
+    return <View accessible accessibilityRole="progressbar" accessibilityLabel={label}
       accessibilityState={{ busy: true }}
       style={{ width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: "#A78BFA" }} />;
   }

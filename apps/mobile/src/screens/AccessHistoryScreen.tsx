@@ -129,7 +129,14 @@ export function AccessHistoryScreen({ navigation }: Props) {
           {records.length === 0 ? "No access records yet." : "No matching records loaded."}
         </Text>
       )}
-      {loading && <ProgressIndicator label="Loading access history" />}
+      {loading && (
+        <View style={styles.loading}>
+          <ProgressIndicator label="Loading access history" />
+          <Text style={styles.status} accessible={false} accessibilityElementsHidden importantForAccessibility="no">
+            Loading access history...
+          </Text>
+        </View>
+      )}
       {error && <Text accessibilityRole="alert" style={styles.status}>{error}</Text>}
       {!loading && error && (
         <Pressable style={styles.button} accessibilityRole="button" onPress={() => void load(loaded ? cursor : null)}>
@@ -173,4 +180,5 @@ const styles = StyleSheet.create({
   button: { alignItems: "center", borderRadius: 10, borderWidth: 1, borderColor: "#7C3AED", marginTop: 12, minHeight: 48, justifyContent: "center" },
   buttonText: { color: "#A78BFA", fontSize: 13, fontWeight: "800" },
   status: { color: "#E5E7EB", textAlign: "center", marginVertical: 12 },
+  loading: { alignItems: "center" },
 });

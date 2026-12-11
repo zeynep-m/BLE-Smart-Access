@@ -58,6 +58,8 @@ test("follows the system Reduce Motion setting and updates when it changes", asy
   f.change(true);
   const staticIndicator = f.render();
   assert.equal(staticIndicator.type, "View");
+  assert.equal(staticIndicator.props.accessible, true);
+  assert.equal(staticIndicator.props.accessibilityRole, "progressbar");
   assert.equal(staticIndicator.props.accessibilityLabel, "Loading");
   assert.equal(staticIndicator.props.accessibilityState.busy, true);
   f.cleanup();
