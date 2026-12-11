@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { createDoorConnectionController } = require("./doorConnection.ts");
+const { unlockDoor } = require("./unlock.ts");
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const door = { deviceId: "device", doorBleId: 7, name: null };
@@ -220,4 +221,69 @@ test("dispose rejects if disconnection fails", async () => {
   await tick();
   await assert.rejects(f.controller.dispose(), /disconnect failed/);
   assert.equal(f.latest().status, "connected");
+});
+
+for (const interruption of ["disconnect", "device drop", "session", "dispose"]) {
+  test(`${interruption} immediately cancels an active unlock`, async () => {
+    let activeSignal;
+    const finished = deferred();
+    const f = fixture({ unlock: async (_device, _door, signal) => {
+      activeSignal = signal;
+      await finished.promise;
+      return { kind: "unknown", message: "Check the door." };
+    } });
+    const session = new AbortController();
+    f.controller.connect(door);
+    await tick();
+    const attempt = f.controller.unlock(session.signal);
+    assert.ok(activeSignal);
+    assert.equal((await f.controller.unlock(session.signal)).kind, "error");
+    if (interruption === "disconnect") void f.controller.disconnect();
+    if (interruption === "device drop") f.drop(new Error("lost"));
+    if (interruption === "session") session.abort();
+    if (interruption === "dispose") void f.controller.dispose();
+    assert.equal(activeSignal.aborted, true);
+    finished.resolve();
+    assert.equal((await attempt).kind, "unknown");
+    await f.controller.dispose();
+  });
+}
+
+test("a timed-out write blocks another unlock after reconnect and blocks disposal until it settles", async () => {
+  const write = deferred();
+  const warning = deferred();
+  let writes = 0;
+  const f = fixture({
+    unlock: (_device, _door, signal, onPendingWrite) => unlockDoor(7, signal, {
+      subscribe: () => ({ waitUntilReady: async () => {}, remove() {} }),
+      readStatus: async () => ({ state: "ready", device_ref: 3, door_ble_id: 7 }),
+      readChallenge: async () => ({ challenge: "challenge" }),
+      issue: async () => Response.json({
+        decision: "GRANTED", reasonCode: "OK", credential: { blob: "A".repeat(107) },
+      }, { status: 201 }),
+      requestId: () => "550e8400-e29b-41d4-a716-446655440000",
+      write: () => { writes++; return write.promise; },
+      responseTimeoutMs: 20,
+      onPendingWrite,
+    }),
+  });
+  const session = new AbortController();
+  f.controller.connect(door);
+  await tick();
+  const attempt = f.controller.unlock(session.signal, warning.resolve);
+  assert.equal((await warning.promise).kind, "unknown");
+  await f.controller.disconnect();
+  f.controller.connect(door);
+  await tick();
+  assert.equal(f.latest().status, "connected");
+  assert.equal((await f.controller.unlock(session.signal)).kind, "error");
+  assert.equal(writes, 1);
+  let disposed = false;
+  const stopping = f.controller.dispose().then(() => { disposed = true; });
+  await tick();
+  assert.equal(disposed, false);
+  write.resolve();
+  assert.equal((await attempt).kind, "unknown");
+  await stopping;
+  assert.equal(disposed, true);
 });

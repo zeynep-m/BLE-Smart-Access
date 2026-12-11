@@ -7,9 +7,9 @@
     "start": "expo start",
     "ios": "expo run:ios",
     "typecheck": "tsc --noEmit",
-    "test:auth": "node --test src/auth/session.test.cjs src/screens/LoginScreen.test.cjs",
+    "test:auth": "node --test src/auth/session.test.cjs src/auth/AuthProvider.test.cjs src/screens/LoginScreen.test.cjs",
     "test:history": "node --test src/auth/authenticated-request.test.cjs src/screens/access-history.test.cjs src/screens/AccessHistoryScreen.test.cjs",
-    "test:ble": "node --test src/ble/discovery.test.cjs src/ble/adapters.test.cjs src/ble/doorConnection.test.cjs",
+    "test:ble": "node --test src/ble/discovery.test.cjs src/ble/adapters.test.cjs src/ble/doorConnection.test.cjs src/ble/unlock.test.cjs src/ble/useDoorDiscovery.test.cjs src/screens/HomeScreen.test.cjs",
     "test:settings": "node --test src/screens/SettingsScreen.test.cjs src/components/ProgressIndicator.test.cjs"
   },
   "dependencies": {
@@ -17,6 +17,7 @@
     "@react-navigation/native-stack": "^7.3.26",
     "expo": "^54.0.0",
     "expo-dev-client": "~6.0.21",
+    "expo-modules-core": "~3.0.30",
     "expo-secure-store": "~15.0.8",
     "expo-splash-screen": "~31.0.13",
     "expo-status-bar": "~3.0.8",

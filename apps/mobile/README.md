@@ -46,15 +46,47 @@ The scanner filters advertisements by the shared access service UUID and
 reports each valid device once per scan. Selecting a result stops scanning,
 connects, discovers services, checks that the status matches the advertised
 identifier and is ready, and reads a challenge. The app does not retain that
-challenge; a future unlock flow must read a fresh one. The connection is closed
+challenge; every unlock attempt reads a fresh one. The connection is closed
 on request, when Home loses focus, when the app backgrounds, or when Bluetooth
 becomes unavailable. Errors are displayed, and a failed disconnect can be
 retried. Cancelling interrupts pending service discovery and reads, and requests
 native disconnection even while connecting. If cleanup cannot be confirmed,
-scanning stays blocked and the user can retry disconnecting. This does not check
-assigned doors or access rights, authenticate the
-device, or unlock a door. Unlocking requires credential and firmware integration
-still in progress.
+scanning stays blocked and the user can retry disconnecting. Discovery and
+connection do not check access rights or authenticate the device.
+
+An experimental unlock flow is disabled by default. For an approved iOS
+tabletop test only, set `EXPO_PUBLIC_ENABLE_BENCH_UNLOCK=true` in the local
+`.env` and restart Expo. Do not enable it for an installed door. It checks the
+connected door's status and a fresh challenge, asks the authenticated backend
+for a credential, and sends it only after response notifications are reported
+enabled and the reported MTU can hold the response. A timeout, disconnect,
+write error, or ambiguous response after sending is shown as an unknown outcome;
+the app never retries automatically. If a Bluetooth write is still pending when
+the outcome becomes unknown, another attempt or connection is blocked until the
+write settles, including during app Bluetooth cleanup. If it never finishes,
+stop testing and check the door. On iOS, terminal outcomes are announced
+for VoiceOver when Home is focused and the app is in the foreground. A new
+connection waits for any in-progress unlock to settle and clears the previous result. Credentials and challenges are
+not stored or logged. The backend can block another issuance while the previous
+credential is outstanding, even after a confirmed unlock. Until device log sync
+is available, this can mean waiting for the credential to expire (currently
+about a minute).
+
+On 2026-12-06, one iPhone tabletop test using the private HTTPS backend reported
+"Device reported unlock", and the relay was observed pulsing and turning off.
+A second test with an account without permission reported "Access denied", with
+no relay pulse observed. The solenoid was disconnected, so these tests did not
+test a lock or door. The user confirmed that the device ran the newer PR #87
+commit (`d245ee6`); the negotiated MTU was not recorded. These attempts do not
+validate disconnects, ambiguous outcomes, timer race conditions, or behavior
+across devices.
+
+After integrating the connection cancellation fix, the tester reported that
+the iPhone cancelled a connection and returned to scanning, then connected and
+disconnected successfully. One subsequent authorized unlock reported
+"Device reported unlock"; the observer saw the relay pulse and turn off. The
+solenoid remained disconnected. The firmware version and MTU for this repeat
+were not confirmed.
 
 Access History loads the signed-in user's records from `/me/access-logs`.
 Credential decisions and door events are labeled separately; a credential grant
@@ -64,7 +96,7 @@ times rather than access times; reconstructed door times are estimates.
 
 SW-T20 connects to a discovered device with a 5-second timeout, discovers its
 GATT services and characteristics before use, and exposes explicit cleanup for
-the connection. It does not send credentials or open a door.
+the connection. Credential presentation is disabled by default.
 
 SW-T21 reads the logical door `bleId` from the advertisement manufacturer data
 and validates the device-status payload, including matching its `door_ble_id`

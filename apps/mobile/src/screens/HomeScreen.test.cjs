@@ -1,0 +1,149 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const vm = require("node:vm");
+const ts = require("typescript");
+
+function createScreen(platform) {
+  const slots = [];
+  const announcements = [];
+  let hook = 0;
+  let focused = true;
+  let appStateListener;
+  let unlockState = null;
+  let unlockBusy = false;
+  const jsx = (type, props) => ({ type, props });
+  const imports = {
+    "react/jsx-runtime": { jsx, jsxs: jsx },
+    "@react-navigation/native": { useIsFocused: () => focused },
+    react: {
+      useState: (initial) => {
+        const index = hook++;
+        if (!(index in slots)) slots[index] = initial;
+        return [slots[index], (value) => { slots[index] = value; }];
+      },
+      useRef: (initial) => {
+        const index = hook++;
+        return slots[index] ?? (slots[index] = { current: initial });
+      },
+      useEffect: (effect, dependencies) => {
+        const index = hook++;
+        const previous = slots[index];
+        if (!previous || dependencies.some((value, i) => !Object.is(value, previous.dependencies[i]))) {
+          previous?.cleanup?.();
+          slots[index] = { dependencies, cleanup: effect() };
+        }
+      },
+    },
+    "react-native": {
+      AccessibilityInfo: { announceForAccessibility: (message) => announcements.push(message) },
+      AppState: { currentState: "active", addEventListener: (_event, callback) => {
+        appStateListener = callback;
+        return { remove() {} };
+      } },
+      Platform: { OS: platform },
+      ActivityIndicator: "ActivityIndicator", Pressable: "Pressable", ScrollView: "ScrollView",
+      StyleSheet: { create: (styles) => styles }, Text: "Text", View: "View",
+    },
+    "react-native-ble-plx": { State: { PoweredOn: "on" } },
+    "../ble/useDoorDiscovery": { useDoorDiscovery: () => ({
+      bluetoothState: "on", bluetoothError: null,
+      discovery: { status: "complete", doors: [], error: null },
+      connection: { status: "connected", door: { doorBleId: 1 }, error: null },
+      unlockEnabled: true, unlockState, unlockBusy,
+    }) },
+    "../components/ProgressIndicator": { ProgressIndicator: "ProgressIndicator" },
+  };
+  const source = readFileSync(path.join(__dirname, "HomeScreen.tsx"), "utf8");
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports,
+    require: (name) => {
+      if (!(name in imports)) throw new Error(`Unexpected dependency: ${name}`);
+      return imports[name];
+    },
+  });
+  const render = () => {
+    hook = 0;
+    return exports.HomeScreen({ navigation: {}, route: { params: { user: { fullName: "Test", email: "test@example.com" } } } });
+  };
+  return {
+    announcements, render,
+    setOutcome: (outcome) => { unlockState = outcome; },
+    setBusy: (value) => { unlockBusy = value; },
+    setFocused: (value) => { focused = value; },
+    setAppState: (value) => appStateListener(value),
+  };
+}
+
+test("iOS announces each terminal outcome with its title and detail, not progress", () => {
+  const screen = createScreen("ios");
+  screen.render();
+  screen.setOutcome({ kind: "working", message: "Request in progress." });
+  screen.render();
+  assert.deepEqual(screen.announcements, []);
+  for (const [kind, title] of [
+    ["granted", "Device reported unlock"], ["denied", "Access denied"],
+    ["error", "Unlock unavailable"], ["unknown", "Outcome unknown"],
+  ]) {
+    screen.setOutcome({ kind, message: "Check the door before trying again." });
+    screen.render();
+    screen.render();
+    assert.equal(screen.announcements.at(-1), `${title}. Check the door before trying again.`);
+  }
+  assert.equal(screen.announcements.length, 4);
+  screen.setOutcome({ kind: "unknown", message: "Check the door before trying again." });
+  screen.render();
+  assert.equal(screen.announcements.length, 5);
+});
+
+test("defers iOS announcements until the screen is focused and foregrounded", () => {
+  const screen = createScreen("ios");
+  screen.render();
+  screen.setFocused(false);
+  screen.setAppState("background");
+  screen.setOutcome({ kind: "unknown", message: "Check the door." });
+  screen.render();
+  assert.deepEqual(screen.announcements, []);
+  screen.setFocused(true);
+  screen.render();
+  assert.deepEqual(screen.announcements, []);
+  screen.setAppState("active");
+  screen.render();
+  assert.deepEqual(screen.announcements, ["Outcome unknown. Check the door."]);
+  screen.setFocused(false);
+  screen.render();
+  screen.setFocused(true);
+  screen.render();
+  assert.equal(screen.announcements.length, 1);
+});
+
+test("does not issue explicit announcements on Android", () => {
+  const screen = createScreen("android");
+  screen.setOutcome({ kind: "unknown", message: "Check the door." });
+  screen.render();
+  assert.deepEqual(screen.announcements, []);
+});
+
+test("keeps the unlock button disabled when the outcome is unknown but the write is pending", () => {
+  const screen = createScreen("ios");
+  screen.setOutcome({ kind: "unknown", message: "Check the door." });
+  screen.setBusy(true);
+  const tree = screen.render();
+  const elements = [];
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "Pressable") elements.push(node);
+    const children = node.props?.children;
+    (Array.isArray(children) ? children : [children]).forEach(visit);
+  };
+  visit(tree);
+  const button = elements.find((element) => element.props.children?.props?.children === "Request in progress");
+  assert.ok(button);
+  assert.equal(button.props.disabled, true);
+  assert.equal(button.props.accessibilityState.disabled, true);
+});

@@ -1,7 +1,10 @@
+import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { State } from "react-native-ble-plx";
 import { useDoorDiscovery } from "../ble/useDoorDiscovery";
+import type { UnlockOutcome } from "../ble/unlock";
 import { ProgressIndicator } from "../components/ProgressIndicator";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
@@ -24,11 +27,41 @@ function bluetoothMessage(state: State): { title: string; detail: string } {
   }
 }
 
+function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {
+  switch (kind) {
+    case "working": return "Unlocking…";
+    case "granted": return "Device reported unlock";
+    case "denied": return "Access denied";
+    case "unknown": return "Outcome unknown";
+    case "error": return "Unlock unavailable";
+  }
+}
+
 export function HomeScreen({ navigation, route }: Props) {
-  const { bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain } = useDoorDiscovery();
+  const {
+    bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain,
+    unlockEnabled, unlockBusy, unlockState, unlockDoor,
+  } = useDoorDiscovery();
+  const isFocused = useIsFocused();
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  const announced = useRef<UnlockOutcome | null>(null);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => setForeground(state === "active"));
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== "ios" || !isFocused || !foreground || !unlockState ||
+        unlockState.kind === "working" || announced.current === unlockState) return;
+    announced.current = unlockState;
+    AccessibilityInfo.announceForAccessibility(`${unlockTitle(unlockState.kind)}. ${unlockState.message}`);
+  }, [foreground, isFocused, unlockState]);
+
   const bluetooth = bluetoothMessage(bluetoothState);
   const ready = bluetoothState === State.PoweredOn && !bluetoothError;
   const canScan = connection.status === "idle" || connection.status === "error";
+  const canConnect = canScan && !unlockBusy;
   const status = bluetoothError ?? (!ready ? bluetooth.detail :
     discovery.error ?? (discovery.status === "scanning"
       ? "Searching for access devices…"
@@ -52,9 +85,21 @@ export function HomeScreen({ navigation, route }: Props) {
       </View>
 
       <View style={styles.notice}>
-        <Text style={styles.noticeTitle}>Door unlocking is not connected yet</Text>
-        <Text style={styles.noticeText}>Connecting does not verify access or open a door.</Text>
+        <Text style={styles.noticeTitle}>{unlockEnabled ? "Bench testing only" : "Door unlocking is not available yet"}</Text>
+        <Text style={styles.noticeText}>
+          {unlockEnabled ? "Use only with the approved tabletop test setup. Connecting does not verify access." :
+            "Connecting does not verify access or open a door."}
+        </Text>
       </View>
+
+      {unlockState && (
+        <View style={styles.connectionCard} accessibilityLiveRegion="polite">
+          <Text style={styles.connectionTitle}>
+            {unlockTitle(unlockState.kind)}
+          </Text>
+          <Text style={styles.connectionDetail}>{unlockState.message}</Text>
+        </View>
+      )}
 
       {connection.status !== "idle" && (
         <View style={styles.connectionCard} accessibilityLiveRegion="polite">
@@ -65,9 +110,17 @@ export function HomeScreen({ navigation, route }: Props) {
           </Text>
           <Text style={styles.connectionDetail}>
             {connection.error ?? (connection.status === "connected"
-              ? "Device status checked and challenge read. Unlocking is not available."
+              ? unlockEnabled ? "Ready to request access for the tabletop test." : "Device status checked. Unlocking is not available."
               : "Please wait.")}
           </Text>
+          {unlockEnabled && connection.status === "connected" && (
+            <Pressable onPress={unlockDoor} accessibilityRole="button"
+              disabled={unlockBusy}
+              accessibilityState={{ disabled: unlockBusy }}
+              style={styles.scanButton}>
+              <Text style={styles.scanButtonText}>{unlockBusy ? "Request in progress" : "Unlock test device"}</Text>
+            </Pressable>
+          )}
           {(connection.status === "connecting" || connection.status === "connected" || connection.status === "cleanup-error") && (
             <Pressable onPress={disconnectDoor} accessibilityRole="button" style={styles.scanButton}>
               <Text style={styles.scanButtonText}>{connection.status === "connecting" ? "Cancel" : connection.status === "cleanup-error" ? "Retry disconnect" : "Disconnect"}</Text>
@@ -96,11 +149,14 @@ export function HomeScreen({ navigation, route }: Props) {
       <Text style={styles.disclaimer}>
         Results are from the current or last scan and may no longer be nearby. Advertised identifiers and names are not proof of identity or authorization.
       </Text>
+      {canScan && unlockBusy && (
+        <Text style={styles.disclaimer}>Wait for the unlock result before connecting to another device.</Text>
+      )}
       {discovery.doors.map((door) => (
         <Pressable key={door.deviceId} style={styles.doorCard} onPress={() => connectDoor(door)}
-          disabled={!ready || !canScan} accessibilityRole="button"
+          disabled={!ready || !canConnect} accessibilityRole="button"
           accessibilityLabel={`Connect to door ${door.doorBleId}`}
-          accessibilityState={{ disabled: !ready || !canScan }}>
+          accessibilityState={{ disabled: !ready || !canConnect }}>
           <View style={styles.doorIcon}><Text style={styles.doorIconText}>▢</Text></View>
           <View style={styles.doorCardText}>
             <Text style={styles.doorCardName}>Door {door.doorBleId}</Text>
