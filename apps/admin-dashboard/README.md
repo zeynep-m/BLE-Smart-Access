@@ -27,12 +27,27 @@ proxies `/api/v1` to `http://127.0.0.1:3000`; set `DASHBOARD_API_TARGET` before
 starting Vite to use a different backend. The backend requires its auth
 migration and credentials to be configured; see the backend documentation.
 
-Login and logout use the real backend. The access token stays in memory; a page
-reload or the access token's expiry (currently 15 minutes) requires signing in
-again. The dashboard does not refresh sessions. Logout must succeed on the
-server before the UI signs out; if it fails, retry while the session is valid.
-If the page is reloaded or the token expires without a successful logout, the
-server-side refresh session may remain valid until its expiry.
+Login and logout use the real backend. The access token stays in memory. In
+browsers with Web Locks and available local storage, the dashboard coordinates
+refresh across tabs, refreshes before the access token expires, and can restore
+the session after a reload or in another tab. A successful sign-in invalidates
+the dashboard session in the other tabs; a rejected sign-in leaves it intact.
+Local storage contains coordination state and session/user identifiers, not
+access or refresh tokens.
+
+Each dashboard refresh token lasts up to 12 hours, and refreshing issues a new
+token. Closing the browser does not log out: on a shared computer, explicitly
+log out when done.
+An interrupted or failed refresh is not retried automatically, because the
+server may already have consumed its single-use token; sign in again. Login,
+refresh and logout requests time out after 15 seconds. If sign-in cannot be
+confirmed, other tabs must sign in again because the cookie may have changed.
+A failed or interrupted write may have succeeded and is never automatically
+replayed.
+Logout must succeed on the server before the UI signs out; if it fails, retry
+while the session is valid. In browsers without Web Locks, reload or access
+token expiry (currently 15 minutes) still requires signing in again. If storage
+is unavailable, coordinated sign-in cannot be safely completed.
 
 The backend sets a Secure, HttpOnly, SameSite=Strict refresh cookie. It requires
 HTTPS (or localhost during development), and production hosting must proxy
@@ -105,8 +120,8 @@ stream is opened before the list is loaded; after a disconnect it reconnects
 with the current token and reloads the page to recover missed changes. While
 disconnected, the page warns that records may be out of date. The stream
 also times out and loads the current page if it does not become ready within
-15 seconds. The stream closes when leaving the page or signing out. As with the rest of the dashboard,
-session expiry requires signing in again; there is no token refresh.
+15 seconds. The stream closes when leaving the page or signing out, and
+reconnects when the access token changes.
 
 The dashboard opens the stream with a bearer token in the Authorization header,
 not the URL. Use HTTPS and configure proxies and access logs not to record

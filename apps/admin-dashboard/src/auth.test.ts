@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { login, logout } from "./auth";
 
@@ -9,6 +10,7 @@ const response = {
 };
 
 afterEach(() => {
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -25,6 +27,7 @@ describe("dashboard authentication", () => {
       expiresAt: Date.now() + 900_000,
       user: { email: "admin@example.com", fullName: "Ada Admin" },
     });
+
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/auth/login", expect.objectContaining({
       method: "POST",
       credentials: "same-origin",

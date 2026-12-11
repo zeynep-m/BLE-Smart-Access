@@ -93,6 +93,21 @@ dialog.assistant-panel[open] { display: flex; }
 .assistant-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .assistant-answer .table-wrap { margin-top: 16px; }
 .filter-field select { width: 130px; }
+:is(.toolbar, .permission-toolbar, .records-toolbar) :is(input, select) {
+  color-scheme: dark;
+  border-color: #5B477D;
+  background-color: #241B37;
+  color: #EDE9FE;
+}
+:is(.toolbar, .permission-toolbar, .records-toolbar) :is(input, select):hover { border-color: #A78BFA; }
+:is(.toolbar, .permission-toolbar, .records-toolbar) select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, #C4B5FD 50%), linear-gradient(135deg, #C4B5FD 50%, transparent 50%);
+  background-position: right 17px center, right 12px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 32px;
+}
 .table-wrap { overflow-x: auto; border: 1px solid #2A2438; border-radius: 14px; background: #181423; }
 table { width: 100%; border-collapse: collapse; }
 th, td { height: 68px; padding: 10px 16px; border-bottom: 1px solid #2A2438; text-align: left; }
