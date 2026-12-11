@@ -1,21 +1,26 @@
-import { useIsFocused } from "@react-navigation/native";
-import { useEffect, useState } from "react";
-import { AppState } from "react-native";
+import { useFocusEffect, useIsFocused } from "@react-navigation/native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Platform } from "react-native";
 import { BleManager, State, type Device } from "react-native-ble-plx";
+import { useAuth } from "../auth/AuthProvider";
 import { connectToAccessDevice, disconnectAccessDevice } from "./connection";
 import { createDiscoveryController, type DiscoveredDoor, type DiscoveryState } from "./discovery";
 import { createDoorConnectionController, type DoorConnectionState } from "./doorConnection";
 import { BleProtocolError, readAdvertisedDoorBleId, readDeviceStatus, readFreshChallenge } from "./identity";
 import { isBluetoothReady, observeBluetoothState } from "./permissions";
 import { startAccessDeviceScan } from "./scanner";
+import type { UnlockOutcome } from "./unlock";
+import { unlockConnectedDoor } from "./unlockAdapter";
 
 type Controller = ReturnType<typeof createDiscoveryController<Device>>;
 type ConnectionController = ReturnType<typeof createDoorConnectionController<Device>>;
 const initialDiscovery: DiscoveryState = { status: "idle", doors: [], error: null };
 const initialConnection: DoorConnectionState = { status: "idle", door: null, error: null };
 let managerCleanup = Promise.resolve();
+let managerCleanupPending = false;
 
 export function useDoorDiscovery() {
+  const { authenticatedPost, getSessionSignal } = useAuth();
   const isFocused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [bluetoothState, setBluetoothState] = useState<State>(State.Unknown);
@@ -24,13 +29,27 @@ export function useDoorDiscovery() {
   const [controller, setController] = useState<Controller | null>(null);
   const [connection, setConnection] = useState<DoorConnectionState>(initialConnection);
   const [connectionController, setConnectionController] = useState<ConnectionController | null>(null);
+  const connectionRef = useRef<ConnectionController | null>(null);
+  const mounted = useRef(true);
+  const unlockInProgress = useRef(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockState, setUnlockState] = useState<UnlockOutcome | { kind: "working"; message: string } | null>(null);
+  const unlockEnabled = Platform.OS === "ios" && process.env.EXPO_PUBLIC_ENABLE_BENCH_UNLOCK === "true";
 
   useEffect(() => {
-    const subscription = AppState.addEventListener("change", (state) => setForeground(state === "active"));
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active") void connectionRef.current?.disconnect();
+      setForeground(state === "active");
+    });
     return () => subscription.remove();
   }, []);
 
+  useFocusEffect(useCallback(() => () => {
+    void connectionRef.current?.disconnect();
+  }, []));
+
   useEffect(() => {
+    mounted.current = true;
     let active = true;
     let manager: BleManager | null = null;
     let discoveryController: Controller | null = null;
@@ -39,8 +58,12 @@ export function useDoorDiscovery() {
 
     const initialize = async () => {
       try {
+        if (managerCleanupPending) {
+          setBluetoothError("Waiting for Bluetooth cleanup. If it does not finish, stop testing and check the door.");
+        }
         await managerCleanup;
         if (!active) return;
+        setBluetoothError(null);
         manager = new BleManager();
         const currentManager = manager;
         discoveryController = createDiscoveryController<Device>({
@@ -73,6 +96,8 @@ export function useDoorDiscovery() {
             return () => subscription.remove();
           },
           disconnect: (deviceId) => disconnectAccessDevice(currentManager, deviceId),
+          unlock: (device, door, signal, onPendingWrite) =>
+            unlockConnectedDoor(currentManager, device, door.doorBleId, authenticatedPost, signal, onPendingWrite),
           onChange: (state) => { if (active) setConnection(state); },
           onError: (error) => console.warn("Bluetooth door connection error", error),
         });
@@ -80,12 +105,14 @@ export function useDoorDiscovery() {
           if (!active) return;
           setBluetoothError(null);
           setBluetoothState(state);
+          if (!isBluetoothReady(state)) void doorController?.disconnect();
         }, (error) => {
           console.warn("Bluetooth state could not be read", error);
           if (active) setBluetoothError("Bluetooth status could not be read. Restart the app and try again.");
         });
         setController(discoveryController);
         setConnectionController(doorController);
+        connectionRef.current = doorController;
       } catch (error) {
         console.warn("Bluetooth initialization failed", error);
         if (active) setBluetoothError("Bluetooth could not be initialized. Restart the app and try again.");
@@ -95,16 +122,21 @@ export function useDoorDiscovery() {
 
     return () => {
       active = false;
+      mounted.current = false;
+      connectionRef.current = null;
       unsubscribe?.();
       if (manager) {
         const currentManager = manager;
         const stopped = discoveryController?.dispose() ?? Promise.resolve();
         const disconnected = doorController?.dispose() ?? Promise.resolve();
-        managerCleanup = Promise.all([stopped, disconnected]).then(() => currentManager.destroy());
+        managerCleanupPending = true;
+        managerCleanup = Promise.all([stopped, disconnected])
+          .then(() => currentManager.destroy())
+          .finally(() => { managerCleanupPending = false; });
         void managerCleanup.catch((error: unknown) => console.warn("Bluetooth cleanup failed", error));
       }
     };
-  }, []);
+  }, [authenticatedPost]);
 
   useEffect(() => {
     if (!controller) return;
@@ -125,8 +157,36 @@ export function useDoorDiscovery() {
     bluetoothError,
     discovery,
     connection,
+    unlockEnabled,
+    unlockBusy,
+    unlockState,
+    unlockDoor: () => {
+      if (!unlockEnabled || !connectionController || !isFocused || !foreground ||
+          bluetoothError || !isBluetoothReady(bluetoothState) || unlockInProgress.current) return;
+      unlockInProgress.current = true;
+      setUnlockBusy(true);
+      setUnlockState({ kind: "working", message: "Requesting access and waiting for the device…" });
+      const finish = (outcome: UnlockOutcome) => {
+        unlockInProgress.current = false;
+        if (mounted.current) {
+          setUnlockBusy(false);
+          setUnlockState({ ...outcome });
+        }
+      };
+      void connectionController.unlock(getSessionSignal(), (outcome) => {
+        if (mounted.current) setUnlockState({
+          ...outcome,
+          message: `${outcome.message} Waiting for the Bluetooth write to finish before another attempt. If it does not finish, stop testing.`,
+        });
+      }).then(
+        finish,
+        () => finish({ kind: "unknown", message: "The unlock result is unknown. Check the door before trying again." }),
+      );
+    },
     connectDoor: (door: DiscoveredDoor) => {
-      if (connectionController && isFocused && foreground && !bluetoothError && isBluetoothReady(bluetoothState)) {
+      if (connectionController && isFocused && foreground && !bluetoothError && isBluetoothReady(bluetoothState) &&
+          !unlockInProgress.current && (connection.status === "idle" || connection.status === "error")) {
+        setUnlockState(null);
         connectionController.connect(door);
       }
     },

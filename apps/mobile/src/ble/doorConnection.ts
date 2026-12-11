@@ -1,4 +1,5 @@
 import type { DiscoveredDoor } from "./discovery";
+import type { UnlockOutcome } from "./unlock";
 
 export type DoorConnectionState = {
   status: "idle" | "connecting" | "connected" | "disconnecting" | "error" | "cleanup-error";
@@ -14,6 +15,7 @@ type Dependencies<Device> = {
   readChallenge: (device: Device) => Promise<unknown>;
   watchDisconnect: (deviceId: string, callback: (error: unknown) => void) => () => void;
   disconnect: (deviceId: string) => Promise<void>;
+  unlock?: (device: Device, door: DiscoveredDoor, signal: AbortSignal, onPendingWrite?: (outcome: UnlockOutcome) => void) => Promise<UnlockOutcome>;
   onChange: (state: DoorConnectionState) => void;
   onError: (error: unknown) => void;
 };
@@ -60,6 +62,9 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
   let generation = 0;
   let disposed = false;
   let activeDoor: DiscoveredDoor | null = null;
+  let activeDevice: Device | null = null;
+  let unlockAbort: AbortController | null = null;
+  let unlockFinished: Promise<void> | null = null;
   let attemptAbort: AbortController | null = null;
   let attempt: ConnectionAttempt | null = null;
   let unwatch: (() => void) | null = null;
@@ -71,6 +76,7 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
   };
   const current = (id: number) => !disposed && generation === id;
   const cleanup = async () => {
+    activeDevice = null;
     unwatch?.();
     unwatch = null;
     if (!activeDoor) return;
@@ -156,6 +162,8 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
         unwatch = deps.watchDisconnect(door.deviceId, (error) => {
           if (!current(id)) return;
           generation++;
+          unlockAbort?.abort();
+          activeDevice = null;
           abort.abort();
           activeDoor = null;
           attempt = null;
@@ -175,6 +183,7 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
         await waitForAttempt(deps.readChallenge(device), abort.signal);
         if (!current(id)) return;
         success = true;
+        activeDevice = device;
         publish({ status: "connected", door, error: null });
       } catch (error) {
         if (!(error instanceof ConnectionCancelled)) {
@@ -194,6 +203,7 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
     if (disposed) return queue;
     if (state.status === "idle" || state.status === "disconnecting") return queue;
     const id = ++generation;
+    unlockAbort?.abort();
     attemptAbort?.abort();
     publish({ status: "disconnecting", door: state.door, error: null });
     return enqueue(async () => {
@@ -207,9 +217,36 @@ export function createDoorConnectionController<Device>(deps: Dependencies<Device
     if (disposed) return queue;
     disposed = true;
     generation++;
+    unlockAbort?.abort();
     attemptAbort?.abort();
-    return enqueue(cleanup);
+    return enqueue(async () => {
+      await cleanup();
+      await unlockFinished;
+    });
   };
 
-  return { connect, disconnect, dispose };
+  const unlock = async (sessionSignal: AbortSignal, onPendingWrite?: (outcome: UnlockOutcome) => void): Promise<UnlockOutcome> => {
+    if (disposed || state.status !== "connected" || !activeDoor || !activeDevice ||
+        !deps.unlock || unlockAbort || sessionSignal.aborted) {
+      return { kind: "error", message: "Connect to a ready door and sign in before unlocking." };
+    }
+    const attempt = new AbortController();
+    unlockAbort = attempt;
+    const abort = () => attempt.abort();
+    sessionSignal.addEventListener("abort", abort);
+    if (sessionSignal.aborted) abort();
+    try {
+      const operation = deps.unlock(activeDevice, activeDoor, attempt.signal, onPendingWrite);
+      unlockFinished = operation.then(() => undefined, () => undefined);
+      return await operation;
+    } finally {
+      sessionSignal.removeEventListener("abort", abort);
+      if (unlockAbort === attempt) {
+        unlockAbort = null;
+        unlockFinished = null;
+      }
+    }
+  };
+
+  return { connect, disconnect, dispose, unlock };
 }
