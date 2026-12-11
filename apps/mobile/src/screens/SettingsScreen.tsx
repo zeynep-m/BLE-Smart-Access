@@ -61,39 +61,6 @@ export function SettingsScreen({ navigation }: Props) {
             <Text style={styles.rowDescription}>Connection status is not available here yet.</Text>
           </View>
         </View>
-        <View style={styles.divider} />
-        <View style={styles.row}>
-          <View style={styles.rowText}>
-            <Text style={styles.rowTitle}>Biometric unlock</Text>
-            <Text style={styles.rowDescription}>Face ID for app access is not available yet.</Text>
-          </View>
-          <Switch
-            value={false}
-            disabled
-            accessibilityLabel="Biometric unlock"
-            accessibilityHint="Not available yet."
-            trackColor={{ false: "#334155", true: "#7C3AED" }}
-            thumbColor="#ffffff"
-          />
-        </View>
-      </View>
-
-      <Text style={styles.sectionTitle}>Notifications</Text>
-      <View style={styles.sectionCard}>
-        <View style={styles.row}>
-          <View style={styles.rowText}>
-            <Text style={styles.rowTitle}>Access notifications</Text>
-            <Text style={styles.rowDescription}>Access notifications are not available yet.</Text>
-          </View>
-          <Switch
-            value={false}
-            disabled
-            accessibilityLabel="Access notifications"
-            accessibilityHint="Not available yet."
-            trackColor={{ false: "#334155", true: "#7C3AED" }}
-            thumbColor="#ffffff"
-          />
-        </View>
       </View>
 
       <Text style={styles.sectionTitle}>Preferences</Text>
@@ -109,17 +76,8 @@ export function SettingsScreen({ navigation }: Props) {
         <View style={styles.row}>
           <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Reduce motion</Text>
-            <Text style={styles.rowDescription}>This preference is not available yet.</Text>
+            <Text style={styles.rowDescription}>Follows your phone's accessibility settings.</Text>
           </View>
-          <Switch value={false} disabled accessibilityLabel="Reduce motion" accessibilityHint="Not available yet." trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
-        </View>
-        <View style={styles.divider} />
-        <View style={styles.row}>
-          <View style={styles.rowText}>
-            <Text style={styles.rowTitle}>Open near a door</Text>
-            <Text style={styles.rowDescription}>Automatic opening is not available yet.</Text>
-          </View>
-          <Switch value={false} disabled accessibilityLabel="Open near a door" accessibilityHint="Not available yet." trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
         </View>
       </View>
 
@@ -130,17 +88,6 @@ export function SettingsScreen({ navigation }: Props) {
         accessibilityLabel="Open help"
       >
         <Text style={styles.helpButtonText}>Help</Text>
-      </Pressable>
-
-      <Pressable
-        style={[styles.helpButton, styles.helpButtonDisabled]}
-        disabled
-        accessibilityRole="button"
-        accessibilityLabel="Contact administrator"
-        accessibilityHint="Not available yet."
-        accessibilityState={{ disabled: true }}
-      >
-        <Text style={[styles.helpButtonText, styles.helpButtonTextDisabled]}>Contact administrator (not available yet)</Text>
       </Pressable>
 
       {logoutError && <Text style={styles.logoutError}>{logoutError}</Text>}
@@ -278,13 +225,6 @@ const styles = StyleSheet.create({
     color: "#A78BFA",
     fontSize: 15,
     fontWeight: "800",
-  },
-  helpButtonDisabled: {
-    borderColor: "#2A2438",
-  },
-  helpButtonTextDisabled: {
-    color: "#9CA3AF",
-    textAlign: "center",
   },
   logoutButton: {
     alignItems: "center",

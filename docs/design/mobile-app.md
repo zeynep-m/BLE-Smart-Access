@@ -50,7 +50,6 @@ Welcome and login use:
 - Email field
 - Password field with Show/Hide control
 - One primary Log in button
-- Optional Face ID/fingerprint toggle for future logins
 
 Rules:
 
@@ -65,7 +64,6 @@ Use two or three short setup steps:
 
 1. Bluetooth
 2. Location, only if the operating system requires location for BLE scanning
-3. Optional biometric setup or confirmation, if it belongs to the selected launch scope
 
 Each step contains:
 
@@ -127,12 +125,6 @@ The unlock control must use the following states.
 - Text: `Hold to open`
 - Press and hold for approximately 0.5 seconds
 - Short press must not trigger unlocking
-
-#### Confirming
-
-- This state is shown only for doors marked sensitive.
-- Use the standard system Face ID or fingerprint prompt.
-- Do not replace the platform authentication prompt with a custom credential prompt.
 
 #### Opening
 
@@ -230,18 +222,10 @@ Profile contains:
 
 Settings include:
 
-- Biometric confirmation toggle
 - Haptics toggle
-- Reduce animations toggle
-- `Open automatically when I'm near` toggle, default off
+- Follow the phone's Reduce Motion accessibility setting
 - Help
-- Contact administrator
 - Logout
-
-Sensitive biometric policy remains part of the security rules:
-
-- Optional for general doors
-- Required for doors marked sensitive by the admin
 
 ### Help
 
@@ -298,8 +282,6 @@ The first version has no push notifications.
 - Unlock attempts are authorization decisions made by the backend and applicable policy service.
 - Denied messages stay general on-screen.
 - Exact denial reasons are available in History after login.
-- Optional biometric confirmation applies only when enabled and applicable.
-- Sensitive doors require biometric confirmation even if the general setting is disabled.
 - Automatic sign-out occurs after inactivity.
 - Access rules are always checked by the backend.
 - The app must not show credentials or raw BLE payloads.
@@ -362,7 +344,7 @@ Granted, denied, opening, expired, and revoked states must include:
 ## Heuristic-aligned behavior
 
 - Control and freedom: Cancel during opening and dismissible results.
-- Error prevention: press-and-hold and sensitive-door biometrics.
+- Error prevention: press-and-hold.
 - Help and documentation: Help and real administrator contact routes.
 - Error recovery: every denial names a next step.
 - Accessibility: reduced motion, contrast, targets, labels, and text scaling.
@@ -379,7 +361,6 @@ Backend or policy integration is required for:
 - Permission validity and revocation
 - Credential issuance and verification
 - Denial reasons and History visibility
-- Sensitive-door biometric policy
 - Offline behavior
 
 The first version does not require push notifications.

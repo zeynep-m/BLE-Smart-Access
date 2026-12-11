@@ -48,6 +48,7 @@ test("loads pages, filters loaded results, and retains denied-event help", async
       StyleSheet: { create: (styles) => styles }, Text: "Text", View: "View",
     },
     "../auth/AuthProvider": { useAuth: () => ({ authenticatedGet: get }) },
+    "../components/ProgressIndicator": { ProgressIndicator: "ProgressIndicator" },
     "./access-history": history,
   };
   const source = readFileSync(path.join(__dirname, "AccessHistoryScreen.tsx"), "utf8");
@@ -80,13 +81,19 @@ test("loads pages, filters loaded results, and retains denied-event help", async
     node.type === "Pressable" && node.props.children?.props?.children === label);
   render();
   const cleanup = focus();
-  await new Promise((resolve) => setImmediate(resolve));
   let nodes = render();
+  assert.ok(nodes.some((node) => node.type === "ProgressIndicator" && node.props.label === "Loading access history"));
+  assert.ok(nodes.some((node) => node.type === "Text" && node.props.children === "Loading access history..."));
+  await new Promise((resolve) => setImmediate(resolve));
+  nodes = render();
+  assert.equal(nodes.some((node) => node.props.children === "Loading access history..."), false);
   assert.ok(nodes.some((node) => node.props.children === "Credential decision"));
   button(nodes, "Denied").props.onPress();
   nodes = render();
   assert.ok(nodes.some((node) => node.props.children === "No matching records loaded."));
   button(nodes, "Load more").props.onPress();
+  nodes = render();
+  assert.ok(nodes.some((node) => node.props.children === "Loading access history..."));
   await new Promise((resolve) => setImmediate(resolve));
   nodes = render();
   assert.ok(nodes.some((node) => node.props.children === "Door event"));

@@ -56,16 +56,18 @@ test("unfinished settings are disabled and identified as unavailable", () => {
   const { all } = renderSettings();
   const switches = all.filter((element) => element.type === "Switch");
   assert.deepEqual(switches.map((element) => element.props.accessibilityLabel), [
-    "Biometric unlock", "Access notifications", "Haptics", "Reduce motion", "Open near a door",
+    "Haptics",
   ]);
   for (const { props } of switches) {
     assert.equal(props.disabled, true);
     assert.equal(props.value, false);
     assert.equal(props.accessibilityHint, "Not available yet.");
   }
-  const contact = all.find((element) => element.props.accessibilityLabel === "Contact administrator");
-  assert.equal(contact.props.disabled, true);
-  assert.equal(contact.props.onPress, undefined);
+  assert.equal(all.some((element) => element.props.accessibilityLabel === "Contact administrator"), false);
+  assert.equal(all.some((element) => element.props.accessibilityLabel === "Open near a door"), false);
+  assert.equal(all.some((element) => element.props.accessibilityLabel === "Biometric unlock"), false);
+  assert.equal(all.some((element) => element.props.accessibilityLabel === "Access notifications"), false);
+  assert.ok(all.some((element) => element.props.children === "Follows your phone's accessibility settings."));
   assert.ok(all.some((element) => element.props.children === "Connection status is not available here yet."));
 });
 

@@ -53,6 +53,7 @@ function createScreen(platform) {
       connection: { status: "connected", door: { doorBleId: 1 }, error: null },
       unlockEnabled: true, unlockState, unlockBusy,
     }) },
+    "../components/ProgressIndicator": { ProgressIndicator: "ProgressIndicator" },
   };
   const source = readFileSync(path.join(__dirname, "HomeScreen.tsx"), "utf8");
   const code = ts.transpileModule(source, {
