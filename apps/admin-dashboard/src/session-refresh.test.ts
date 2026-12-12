@@ -178,6 +178,29 @@ describe("coordinated dashboard sessions", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps a failed logout retryable when another tab's sign-in is rejected", async () => {
+    useLocks();
+    let rejectLogin!: (value: Response) => void;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(tokens())
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { rejectLogin = resolve; }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const session = await login("admin@example.com", "password");
+    await expect(logout(session.accessToken, session.generation)).rejects.toThrow("could not be confirmed");
+    const attempt = login("admin@example.com", "wrong-password");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(isCurrentSession(session)).toBe(true);
+    rejectLogin(new Response(null, { status: 401 }));
+    await expect(attempt).rejects.toThrow("Incorrect email or password");
+    expect(isCurrentSession(session)).toBe(true);
+    expect(hasPendingLogout(session)).toBe(true);
+    await logout(session.accessToken, session.generation);
+    expect(hasPendingLogout(session)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it("waits for refresh before logout and cannot restore the logged-out session", async () => {
     useLocks();
     let releaseRefresh!: (value: Response) => void;

@@ -126,8 +126,9 @@ export async function login(email: string, password: string): Promise<DashboardS
       console.warn("Discarding invalid dashboard session coordination state during sign-in.");
       previous = null;
     }
-    const current = previous && !previous.pending ? previous : { generation: null, identity: null, pending: null };
-    writeAuthState({ ...current, pending: "login" });
+    // A rejected sign-in leaves the cookie unchanged, so an unconfirmed logout stays retryable.
+    const retained = previous && (!previous.pending || previous.pending === "logout") ? previous : null;
+    writeAuthState({ generation: retained?.generation ?? null, identity: retained?.identity ?? null, pending: "login" });
     try {
       const session = await loginRequest(email, password);
       const generation = crypto.randomUUID();
@@ -135,9 +136,7 @@ export async function login(email: string, password: string): Promise<DashboardS
       return { ...session, generation };
     } catch (error) {
       if (error instanceof LoginRejectedError) {
-        writeAuthState(previous?.pending
-          ? { generation: null, identity: null, pending: previous.pending }
-          : current);
+        writeAuthState(retained ?? { generation: null, identity: null, pending: previous?.pending ?? null });
       } else {
         writeAuthState({ generation: null, identity: null, pending: "login" });
       }
