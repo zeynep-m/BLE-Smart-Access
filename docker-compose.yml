@@ -28,6 +28,25 @@ services:
       timeout: 5s
       retries: 10
 
+  assistant:
+    build: ./services/analytics-assistant
+    restart: unless-stopped
+    profiles: ["assistant"]
+    ports:
+      - "127.0.0.1:8200:8200"
+    environment:
+      CE_BACKEND_URL: ${CE_BACKEND_URL:-http://host.docker.internal:3000}
+      CE_CLIENT_ID: ce-assistant
+      CE_CLIENT_SECRET: ${CE_ASSISTANT_CLIENT_SECRET:-}
+      CE_INTERNAL_TOKEN: ${CE_INTERNAL_TOKEN:-}
+      CE_ASSISTANT_ROUTER: keyword
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command:
+      - sh
+      - -c
+      - 'test -n "$$CE_INTERNAL_TOKEN" && test -n "$$CE_CLIENT_SECRET" || { echo "Assistant credentials are not configured" >&2; exit 1; }; exec uvicorn ce_analytics.api:app --host 0.0.0.0 --port 8200'
+
   score-job:
     build: ./services/analytics-assistant
     restart: unless-stopped

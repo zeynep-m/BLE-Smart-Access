@@ -35,6 +35,41 @@ Environment for a shared instance: `CE_INTERNAL_TOKEN`, and to pull events from 
 
 ## Assistant
 
+For a local Docker setup, enable the optional `assistant` Compose profile. The
+service listens on `127.0.0.1:8200` and uses the offline keyword router; it does
+not send questions or logs to an external model.
+
+1. Start the backend and database. Create a `ce-assistant` service secret using
+   the backend's `src/auth/set-service-secret.js` utility with the database's
+   `POSTGRES_*` environment configured. It prints the secret once; replacing an
+   existing secret invalidates that client's earlier tokens.
+2. The backend uses the same `CE_INTERNAL_TOKEN` for both the assistant and
+   the security service. If a security service is already configured, use its
+   existing private token; otherwise generate a random token distinct from the
+   service secret. Store the token as `CE_INTERNAL_TOKEN` and the service secret
+   as `CE_ASSISTANT_CLIENT_SECRET` in a private local environment file outside
+   the repository. Restrict its permissions to the owner and never commit or
+   share the file.
+3. From the repository root, run
+   `docker compose --env-file /path/to/private-assistant.env --profile assistant up -d --build assistant`.
+   The backend must also be restarted with
+   `CE_ASSISTANT_URL=http://127.0.0.1:8200` and the same `CE_INTERNAL_TOKEN`,
+   alongside its existing database configuration.
+
+If you change an existing internal token, update and restart the security
+service with that same token as well as the backend and assistant. Preserve the
+security service's existing `CE_MASTER_KEY` and other key configuration; do
+not generate a new master key as part of token rotation. Security operations
+may be unavailable until all services use the same token. See the
+[security service setup](../security/README.md) for its configuration.
+
+The Compose profile reaches the host backend at
+`http://host.docker.internal:3000` by default; `CE_BACKEND_URL` overrides this
+if the backend is elsewhere. The service client has `logs:read` only. For
+shared or deployed environments, configure appropriate private networking,
+credentials and service lifecycle management instead of relying on this local
+setup.
+
 `POST /internal/v1/assistant/ask` answers a question by running one of the permission-checked, read-only functions in `ce_analytics/assistant/functions.py` (CE-T19). The backend proxy sends the caller as `user: {id, role}` (`role` is `admin` or `security`, anything else is 422), and `data` in the response is always a list of rows, so the dashboard can render it as a table; totals stay in `answer`.
 
 - for `admin` and `security`: `count_events`, `denial_reasons`, `top_risky_events`, `busiest_doors`, `busiest_hours`, `door_denial_rates`, `daily_access_trends`, `after_hours_access`
