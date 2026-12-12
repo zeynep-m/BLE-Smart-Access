@@ -43,6 +43,21 @@ function coordinated(): boolean {
   return typeof navigator.locks?.request === "function";
 }
 
+async function withAuthLock<T>(operation: () => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error("Another tab is still completing a session operation. Please try again."));
+  }, AUTH_TIMEOUT_MS);
+  try {
+    return await navigator.locks.request(LOCK_NAME, { signal: controller.signal }, () => {
+      clearTimeout(timer);
+      return operation();
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -117,7 +132,7 @@ async function loginRequest(email: string, password: string): Promise<DashboardS
 
 export async function login(email: string, password: string): Promise<DashboardSession> {
   if (!coordinated()) return loginRequest(email, password);
-  return navigator.locks.request(LOCK_NAME, async () => {
+  return withAuthLock(async () => {
     let previous: AuthState | null;
     try {
       previous = readAuthState();
@@ -188,7 +203,7 @@ async function rotate(state: AuthState): Promise<DashboardSession> {
 
 export async function refresh(session: DashboardSession): Promise<DashboardSession> {
   if (!session.generation || !coordinated()) throw new Error("Session refresh is unavailable.");
-  return navigator.locks.request(LOCK_NAME, async () => {
+  return withAuthLock(async () => {
     const state = readAuthState();
     if (!state || state.generation !== session.generation || state.identity !== tokenIdentity(session.accessToken)) {
       throw new Error("Dashboard session changed. Sign in again.");
@@ -201,14 +216,14 @@ let restoring: Promise<DashboardSession | null> | null = null;
 export function restore(): Promise<DashboardSession | null> {
   if (!coordinated()) return Promise.resolve(null);
   if (restoring) return restoring;
-  const request = navigator.locks.request(LOCK_NAME, async () => {
+  const request = withAuthLock(async () => {
     const state = readAuthState();
     if (state?.pending && state.pending !== "login") {
       throw new Error("The previous session operation could not be confirmed. Sign in again.");
     }
     if (!state?.generation || !state.identity || state.pending) return null;
     return rotate(state);
-  }).then((result) => result).finally(() => { restoring = null; });
+  }).finally(() => { restoring = null; });
   restoring = request;
   return request;
 }
@@ -263,7 +278,7 @@ async function logoutRequest(accessToken: string): Promise<void> {
 
 export async function logout(accessToken: string, generation?: string): Promise<void> {
   if (!generation || !coordinated()) return logoutRequest(accessToken);
-  return navigator.locks.request(LOCK_NAME, async () => {
+  return withAuthLock(async () => {
     const state = readAuthState();
     if (!state || state.generation !== generation || (state.pending && state.pending !== "logout")) {
       throw new Error("The dashboard session changed in another tab. Sign in again.");

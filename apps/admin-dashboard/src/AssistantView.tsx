@@ -17,7 +17,7 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
   const [result, setResult] = useState<{ question: string; answer: AssistantAnswer } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [sessionInterrupted, setSessionInterrupted] = useState(false);
+  const [sessionError, setSessionError] = useState("");
   const request = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -40,11 +40,11 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
       request.current.abort();
       request.current = null;
       setLoading(false);
-      if (canUse) setSessionInterrupted(true);
+      if (canUse) setSessionError("Your session changed while the assistant was answering. Please ask again.");
     }
     if (!canUse) {
       setOpen(false);
-      setSessionInterrupted(false);
+      setSessionError("");
     }
   }, [token, canUse]);
 
@@ -60,7 +60,7 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (request.current) return;
-    setSessionInterrupted(false);
+    setSessionError("");
     const text = question.trim();
     if (!text || text.length > 1000) {
       setError("Enter a question of 1 to 1000 characters.");
@@ -79,8 +79,12 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
-      if (failure instanceof AssistantError && failure.status === 401) onUnauthorized(token);
-      else setError(failure instanceof Error ? failure.message : "Could not get an assistant response.");
+      if (failure instanceof AssistantError && failure.status === 401) {
+        setSessionError("The assistant could not answer because your session was rejected. Please ask again after your session is refreshed.");
+        onUnauthorized(token);
+      } else {
+        setError(failure instanceof Error ? failure.message : "Could not get an assistant response.");
+      }
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -128,7 +132,7 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
           <p className="read-only-note">Questions may be sent to a configured external model. Avoid sensitive information. Time windows may use the latest recorded event as their reference, and records can include both credential decisions and door events.</p>
           {loading && <p role="status">Waiting for the assistant…</p>}
           {error && <div className="login-error" role="alert">{error}</div>}
-          {sessionInterrupted && <div className="login-error" role="alert">Your session changed while the assistant was answering. Please ask again.</div>}
+          {sessionError && <div className="login-error" role="alert">{sessionError}</div>}
           {result && <section className="assistant-answer" aria-label="Assistant response">
             <h3>Your question</h3><p className="assistant-text">{result.question}</p>
             <h3>Answer</h3><p className="assistant-text">{result.answer.answer}</p>

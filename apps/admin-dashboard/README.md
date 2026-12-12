@@ -40,7 +40,9 @@ token. Closing the browser does not log out: on a shared computer, explicitly
 log out when done.
 An interrupted or failed refresh is not retried automatically, because the
 server may already have consumed its single-use token; sign in again. Login,
-refresh and logout requests time out after 15 seconds. If sign-in cannot be
+refresh and logout requests time out after 15 seconds. Waiting for another tab
+to release the session lock has its own 15-second timeout; a timed-out operation
+is removed from the queue. If sign-in cannot be
 confirmed, other tabs must sign in again because the cookie may have changed.
 A failed or interrupted write may have succeeded and is never automatically
 replayed.

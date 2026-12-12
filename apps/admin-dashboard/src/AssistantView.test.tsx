@@ -120,4 +120,31 @@ describe("AssistantView", () => {
     expect(screen.getByText("One denied record.")).toBeTruthy();
     expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).disabled).toBe(false);
   });
+
+  it("shows a retry message when the question receives a 401 before the token changes", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(response)));
+    vi.stubGlobal("fetch", fetchMock);
+    const onUnauthorized = vi.fn();
+    const { rerender } = render(<AssistantView token="old-token" onUnauthorized={onUnauthorized} canUse />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask the access assistant" }));
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "How many denials?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Please ask again");
+    expect(onUnauthorized).toHaveBeenCalledWith("old-token");
+
+    rerender(<AssistantView token="new-token" onUnauthorized={onUnauthorized} canUse />);
+    fireEvent.click(screen.getByRole("button", { name: "Close assistant" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ask the access assistant" }));
+    expect(screen.getByRole("alert").textContent).toContain("Please ask again");
+    expect((screen.getByLabelText("Your question") as HTMLTextAreaElement).value).toBe("How many denials?");
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    expect(await screen.findByText("One denied record.")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ Authorization: "Bearer new-token" });
+  });
 });

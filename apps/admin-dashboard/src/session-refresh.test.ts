@@ -6,7 +6,7 @@ function useLocks() {
   let tail: Promise<unknown> = Promise.resolve();
   vi.stubGlobal("navigator", {
     locks: {
-      request: (_name: string, callback: () => Promise<unknown>) => {
+      request: (_name: string, _options: LockOptions, callback: () => Promise<unknown>) => {
         const result = tail.then(callback);
         tail = result.then(() => undefined, () => undefined);
         return result;
@@ -158,6 +158,32 @@ describe("coordinated dashboard sessions", () => {
     await logout(restored!.accessToken, restored!.generation);
     await expect(restore()).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("cancels restoration queued behind another tab and allows a later attempt", async () => {
+    useLocks();
+    const fetchMock = vi.fn().mockResolvedValueOnce(tokens()).mockResolvedValueOnce(tokens());
+    vi.stubGlobal("fetch", fetchMock);
+    const session = await login("admin@example.com", "password");
+    const request = navigator.locks.request;
+    const blocked = vi.fn((_name: string, { signal }: LockOptions) => new Promise<never>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    vi.stubGlobal("navigator", { locks: { request: blocked } });
+    vi.useFakeTimers();
+
+    const restoring = restore();
+    expect(restore()).toBe(restoring);
+    expect(blocked).toHaveBeenCalledWith(expect.any(String), { signal: expect.any(AbortSignal) }, expect.any(Function));
+    const rejected = expect(restoring).rejects.toThrow("Another tab is still completing a session operation");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await rejected;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(isCurrentSession(session)).toBe(true);
+
+    vi.stubGlobal("navigator", { locks: { request } });
+    await expect(restore()).resolves.toMatchObject({ generation: session.generation });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("exposes a failed coordinated logout until it is explicitly retried", async () => {
