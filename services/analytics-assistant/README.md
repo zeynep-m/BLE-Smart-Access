@@ -43,15 +43,25 @@ not send questions or logs to an external model.
    the backend's `src/auth/set-service-secret.js` utility with the database's
    `POSTGRES_*` environment configured. It prints the secret once; replacing an
    existing secret invalidates that client's earlier tokens.
-2. Generate a separate random internal token. Store it as `CE_INTERNAL_TOKEN`
-   and the service secret as `CE_ASSISTANT_CLIENT_SECRET` in a private local
-   environment file outside the repository. Restrict its permissions to the
-   owner and never commit or share the file.
+2. The backend uses the same `CE_INTERNAL_TOKEN` for both the assistant and
+   the security service. If a security service is already configured, use its
+   existing private token; otherwise generate a random token distinct from the
+   service secret. Store the token as `CE_INTERNAL_TOKEN` and the service secret
+   as `CE_ASSISTANT_CLIENT_SECRET` in a private local environment file outside
+   the repository. Restrict its permissions to the owner and never commit or
+   share the file.
 3. From the repository root, run
    `docker compose --env-file /path/to/private-assistant.env --profile assistant up -d --build assistant`.
    The backend must also be restarted with
    `CE_ASSISTANT_URL=http://127.0.0.1:8200` and the same `CE_INTERNAL_TOKEN`,
    alongside its existing database configuration.
+
+If you change an existing internal token, update and restart the security
+service with that same token as well as the backend and assistant. Preserve the
+security service's existing `CE_MASTER_KEY` and other key configuration; do
+not generate a new master key as part of token rotation. Security operations
+may be unavailable until all services use the same token. See the
+[security service setup](../security/README.md) for its configuration.
 
 The Compose profile reaches the host backend at
 `http://host.docker.internal:3000` by default; `CE_BACKEND_URL` overrides this
