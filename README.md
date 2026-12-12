@@ -41,20 +41,22 @@ Each component directory has a short README describing its responsibility and lo
 - **Electrical and Electronics Engineering:** `firmware/esp32-c3/` and `hardware/`
 - **All departments:** `contracts/`, `docs/architecture/`, `tests/integration/`
 
-The `Responsible`/reviewer for each component should be recorded in team planning or the GitHub issue. This starter does not assign individual approval rights.
+Record the responsible contributor and reviewers in team planning or the GitHub issue.
 
 ## Shared project rules
 
 1. Agree on a contract in `contracts/` before one team implements against it. Record cross-team decisions in `docs/decisions/` and link the decision from the contract.
 2. Use stable task IDs from the WBS in issue titles and branch names where practical, for example `SW-T21` or `CE-T4`.
 3. Keep secrets, private keys, live access logs, and real user data out of Git. Use synthetic fixtures under test directories.
-4. A BLE identifier must not be treated as proof of authorization. The final BLE contract must explain the rotating challenge, nonce, timestamp, HMAC input, replay handling, and whether any identifier can reveal a stable user/device identity.
+4. A BLE identifier is for discovery and matching, not proof of authorization. See the [BLE contract](contracts/ble/ble-contract.md) and [credential contract](contracts/credentials/README.md) for identity, challenge handling, credential signing, and replay protection.
 5. Changes to authentication, authorization, offline access, lock behavior, or access-log fields need review from the affected departments.
-6. Document the exact command to build, test, and run each component in its local README once its toolchain is selected.
+6. Keep each component's build, test, and run commands up to date in its README.
 
 ## Getting started
 
-This is a structure-first repository. Before adding framework scaffolding, each team should confirm the toolchain and write its setup/test commands in the component README.
+Use the component READMEs for setup and test commands: [mobile app](apps/mobile/README.md), [admin dashboard](apps/admin-dashboard/README.md), [backend](services/backend/README.md), [security service](services/security/README.md), [analytics assistant](services/analytics-assistant/README.md), and [ESP32-C3 firmware](firmware/esp32-c3/README.md). For backend development, start with the [local database setup](#local-database) below.
+
+### Contributing
 
 1. Clone the repository and create a branch for one WBS task.
 2. Read `CONTRIBUTING.md` and the relevant contract README.
@@ -91,7 +93,7 @@ SW-T3 uses synthetic users, credentials, and access events only. Do not add real
 - **Retention:** event-level test logs are kept for up to 30 days, then deleted. Aggregate counts may be kept for analysis only when needed and must not reconstruct individual access histories.
 - **30-day event cleanup:** the designated SW-T3 database maintainer or backend owner runs the bounded [scripts/purge-old-synthetic-events.sql](scripts/purge-old-synthetic-events.sql) daily against the disposable local database. It uses the server receipt timestamp for the cutoff and keeps recent synthetic rows. If the rule must be a strict 30-day maximum, run it close to the expiry time.
 - **End of testing:** run [scripts/cleanup-synthetic-data.sql](scripts/cleanup-synthetic-data.sql) to delete the committed synthetic database fixtures, then run `docker compose down -v` to remove only the local PostgreSQL volume. Do not use either script against shared or production data.
-- **Mobile and firmware cleanup:** local mobile caches and firmware/offline device queues are not implemented yet. When those components exist, they must document and verify separate test-end steps to clear their local cache and device queue; Compose does not handle those copies.
+- **Mobile and firmware cleanup:** the mobile app stores session tokens locally, and the firmware stores access records in flash. Handle those copies separately at the end of testing; resetting the Compose database does not clear either device.
 
 The 30-day period is a practical prototype suggestion, not a period required by KVKK. KVKK guidance ties storage to applicable legal requirements or the purpose for processing, then calls for erasure, destruction, or anonymization when data is no longer needed. A real deployment must be reviewed with the relevant advisor or data controller.
 
@@ -106,4 +108,8 @@ Change the database name and user if `.env` uses different values.
 
 ## Current status
 
-The repository contains the agreed starting layout, interface-documentation stubs, and an initial SW-T3 database migration draft. The ERD and open data-model decisions are documented in [docs/architecture/data-model.md](docs/architecture/data-model.md). Final BLE bytes, API routes, production retention rules, and production cryptographic key handling still require the relevant team and advisor review.
+The core components are implemented as a capstone prototype. The iOS app supports sign-in, BLE door discovery, and access history. The dashboard supports managing users, doors, and permissions and reviewing access records. The Node.js backend owns PostgreSQL persistence and coordinates with the security service, which evaluates access policy and issues short-lived credentials. The analytics assistant provides advisory risk scores and read-only queries; it does not authorize access.
+
+The phone needs backend connectivity to obtain a credential. The ESP32-C3 verifies it locally over BLE, logs the decision, and can pulse the relay. Mobile unlock is disabled by default and has had limited tabletop testing. The backend implements door log upload and revocation endpoints, but firmware Wi-Fi sync is not implemented. The normal firmware build refuses unlocks before a successful revocation sync; unsynced unlocks are for bench testing only.
+
+This is not ready for an installed door. Firmware Wi-Fi sync, RSSI calibration, and secure key provisioning remain open. See the [firmware status](firmware/esp32-c3/README.md#status) and the [cross-component test suite](tests/integration/ce_access_flow/README.md) for current coverage and limitations.
