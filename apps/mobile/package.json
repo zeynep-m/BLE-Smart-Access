@@ -32,5 +32,16 @@
     "@types/react": "~19.1.10",
     "babel-preset-expo": "54.0.12",
     "typescript": "~5.9.2"
+  },
+  "overrides": {
+    "@expo/metro-config": {
+      "postcss": "^8.5.18"
+    },
+    "cross-spawn@^7": "^7.1.1",
+    "node-forge@^1": "^1.4.4",
+    "terser@^5": "^5.51.3",
+    "ws@^6": "^6.2.7",
+    "ws@^7": "^7.5.14",
+    "ws@^8": "^8.23.0"
   }
 }
