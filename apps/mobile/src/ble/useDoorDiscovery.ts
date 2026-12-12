@@ -19,7 +19,7 @@ const initialConnection: DoorConnectionState = { status: "idle", door: null, err
 let managerCleanup = Promise.resolve();
 let managerCleanupPending = false;
 
-export function useDoorDiscovery() {
+export function useDoorDiscovery(onConnectionChange?: (state: DoorConnectionState) => void) {
   const { authenticatedPost, getSessionSignal } = useAuth();
   const isFocused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
@@ -60,6 +60,7 @@ export function useDoorDiscovery() {
       try {
         if (managerCleanupPending) {
           setBluetoothError("Waiting for Bluetooth cleanup. If it does not finish, stop testing and check the door.");
+          onConnectionChange?.({ status: "disconnecting", door: null, error: null });
         }
         await managerCleanup;
         if (!active) return;
@@ -98,7 +99,12 @@ export function useDoorDiscovery() {
           disconnect: (deviceId) => disconnectAccessDevice(currentManager, deviceId),
           unlock: (device, door, signal, onPendingWrite) =>
             unlockConnectedDoor(currentManager, device, door.doorBleId, authenticatedPost, signal, onPendingWrite),
-          onChange: (state) => { if (active) setConnection(state); },
+          onChange: (state) => {
+            if (active) {
+              setConnection(state);
+              onConnectionChange?.(state);
+            }
+          },
           onError: (error) => console.warn("Bluetooth door connection error", error),
         });
         unsubscribe = observeBluetoothState(currentManager, (state) => {
@@ -113,9 +119,17 @@ export function useDoorDiscovery() {
         setController(discoveryController);
         setConnectionController(doorController);
         connectionRef.current = doorController;
+        onConnectionChange?.(initialConnection);
       } catch (error) {
         console.warn("Bluetooth initialization failed", error);
-        if (active) setBluetoothError("Bluetooth could not be initialized. Restart the app and try again.");
+        if (active) {
+          setBluetoothError("Bluetooth could not be initialized. Restart the app and try again.");
+          onConnectionChange?.({
+            status: "cleanup-error",
+            door: null,
+            error: "Bluetooth connection status could not be confirmed. Restart the app and try again.",
+          });
+        }
       }
     };
     void initialize();
@@ -136,7 +150,7 @@ export function useDoorDiscovery() {
         void managerCleanup.catch((error: unknown) => console.warn("Bluetooth cleanup failed", error));
       }
     };
-  }, [authenticatedPost]);
+  }, [authenticatedPost, onConnectionChange]);
 
   useEffect(() => {
     if (!controller) return;

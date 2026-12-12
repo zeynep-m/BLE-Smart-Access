@@ -6,6 +6,7 @@ import { State } from "react-native-ble-plx";
 import { useDoorDiscovery } from "../ble/useDoorDiscovery";
 import type { UnlockOutcome } from "../ble/unlock";
 import { ProgressIndicator } from "../components/ProgressIndicator";
+import { useMobileFeedback } from "../components/MobileFeedbackProvider";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Home">;
@@ -38,18 +39,44 @@ function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {
 }
 
 export function HomeScreen({ navigation, route }: Props) {
+  const { setConnection, playFeedback } = useMobileFeedback();
   const {
     bluetoothState, bluetoothError, discovery, connection, connectDoor, disconnectDoor, scanAgain,
     unlockEnabled, unlockBusy, unlockState, unlockDoor,
-  } = useDoorDiscovery();
+  } = useDoorDiscovery(setConnection);
   const isFocused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const announced = useRef<UnlockOutcome | null>(null);
+  const previousConnection = useRef(connection.status);
+  const unlockFeedbackSent = useRef(false);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => setForeground(state === "active"));
     return () => subscription.remove();
   }, []);
+
+  useEffect(() => {
+    const previous = previousConnection.current;
+    previousConnection.current = connection.status;
+    if (!isFocused || !foreground || previous === connection.status) return;
+    if (connection.status === "connected" || (connection.status === "idle" && previous === "disconnecting")) {
+      playFeedback("success");
+    } else if (connection.status === "error" || connection.status === "cleanup-error") {
+      playFeedback("error");
+    }
+  }, [connection.status, foreground, isFocused, playFeedback]);
+
+  useEffect(() => {
+    if (!unlockState || unlockState.kind === "working") {
+      unlockFeedbackSent.current = false;
+      return;
+    }
+    if (unlockFeedbackSent.current) return;
+    unlockFeedbackSent.current = true;
+    if (!isFocused || !foreground) return;
+    playFeedback(unlockState.kind === "granted" ? "success" :
+      unlockState.kind === "unknown" ? "warning" : "error");
+  }, [unlockState, foreground, isFocused, playFeedback]);
 
   useEffect(() => {
     if (Platform.OS !== "ios" || !isFocused || !foreground || !unlockState ||
