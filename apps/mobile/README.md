@@ -12,6 +12,26 @@ with Expo SecureStore.
 - React Navigation native stack
 - `react-native-ble-plx` for BLE central-mode GATT access
 
+### Dependency advisories
+
+`package.json` overrides raise vulnerable transitive packages to patched
+versions within the major versions Expo SDK 54 expects: PostCSS (under
+`@expo/metro-config`), `cross-spawn`, `node-forge`, `terser` and `ws`. iOS and
+Android JavaScript bundles export with these overrides; revisit them when
+upgrading Expo and remove any that the new SDK already satisfies.
+
+`npm audit` still reports advisories that cannot be fixed without breaking
+changes. They affect development tooling rather than the app bundle:
+
+- `tar` 7 (used by `@expo/cli`) and `image-size` 1 (used by Metro) are only
+  patched in new major versions; overriding them would change APIs those tools
+  call.
+- The remaining moderate advisories (including `glob` and `minimatch`) require
+  Expo SDK 58 / React Native 0.89.
+
+Do not run `npm audit fix --force`, and review `npm audit fix` output: it can
+install a second, nested copy of React Native and Metro.
+
 ## BLE library decision (SW-T15)
 
 The mobile app uses `react-native-ble-plx` because it supports the BLE central
