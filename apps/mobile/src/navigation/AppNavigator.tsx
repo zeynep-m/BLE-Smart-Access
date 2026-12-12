@@ -1,6 +1,7 @@
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ProgressIndicator } from "../components/ProgressIndicator";
+import { MobileFeedbackProvider } from "../components/MobileFeedbackProvider";
 import { HomeScreen } from "../screens/HomeScreen";
 import { AccessHistoryScreen } from "../screens/AccessHistoryScreen";
 import { SettingsScreen } from "../screens/SettingsScreen";
@@ -51,37 +52,39 @@ export function AppNavigator() {
   }
 
   return (
-    <Stack.Navigator key="signed-in">
-      <Stack.Screen
-        name="Home"
-        component={HomeScreen}
-        initialParams={{ user }}
-        options={({ navigation }) => ({
-          title: "Smart Access",
-          headerRight: () => (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Open settings"
-              onPress={() => navigation.navigate("Settings")}
-              hitSlop={8}
-            >
-              <Text style={styles.settingsButton}>Settings</Text>
-            </Pressable>
-          ),
-        })}
-      />
-      <Stack.Screen
-        name="AccessHistory"
-        component={AccessHistoryScreen}
-        options={{ title: "Access History" }}
-      />
-      <Stack.Screen name="Settings" component={SettingsScreen} />
-      <Stack.Screen
-        name="Help"
-        component={HelpScreen}
-        options={{ title: "Help" }}
-      />
-    </Stack.Navigator>
+    <MobileFeedbackProvider>
+      <Stack.Navigator key="signed-in">
+        <Stack.Screen
+          name="Home"
+          component={HomeScreen}
+          initialParams={{ user }}
+          options={({ navigation }) => ({
+            title: "Smart Access",
+            headerRight: () => (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open settings"
+                onPress={() => navigation.navigate("Settings")}
+                hitSlop={8}
+              >
+                <Text style={styles.settingsButton}>Settings</Text>
+              </Pressable>
+            ),
+          })}
+        />
+        <Stack.Screen
+          name="AccessHistory"
+          component={AccessHistoryScreen}
+          options={{ title: "Access History" }}
+        />
+        <Stack.Screen name="Settings" component={SettingsScreen} />
+        <Stack.Screen
+          name="Help"
+          component={HelpScreen}
+          options={{ title: "Help" }}
+        />
+      </Stack.Navigator>
+    </MobileFeedbackProvider>
   );
 }
 

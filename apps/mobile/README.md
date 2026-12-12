@@ -104,10 +104,15 @@ to the advertised value, before reading a fresh challenge. The identifier is
 for matching the physical advertisement to the connected device only; it is
 not proof of authorization.
 
-Settings displays the signed-in account and provides Help and logout. The
-haptics control is disabled because that feature is not implemented. Loading
-indicators follow the phone's Reduce Motion accessibility setting. Device connection
-status is not available on the Settings screen yet.
+Settings displays the signed-in account, connection status, Help and logout.
+Leaving Home still disconnects the door: Settings shows disconnect progress or
+cleanup errors rather than assuming it disconnected. Haptics are off by default
+and can be enabled in Settings; the preference is stored on the device.
+Connection results and terminal unlock outcomes provide haptic feedback while
+Home is active, without treating an unknown outcome as a successful unlock.
+The haptics native module requires a new development build on an existing
+installation. Loading indicators follow the phone's Reduce Motion accessibility
+setting.
 
 ## Development commands
 

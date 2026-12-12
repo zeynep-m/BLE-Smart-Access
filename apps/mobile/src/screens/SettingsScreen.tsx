@@ -2,12 +2,14 @@ import { useState } from "react";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { useAuth } from "../auth/AuthProvider";
+import { useMobileFeedback } from "../components/MobileFeedbackProvider";
 import type { RootStackParamList } from "../navigation/AppNavigator";
 
 type Props = NativeStackScreenProps<RootStackParamList, "Settings">;
 
 export function SettingsScreen({ navigation }: Props) {
   const { user, signOut } = useAuth();
+  const { connection, hapticsEnabled, hapticsReady, hapticsError, reloadHaptics, setHapticsEnabled } = useMobileFeedback();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
@@ -17,6 +19,12 @@ export function SettingsScreen({ navigation }: Props) {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
+  const connectionDescription = connection.status === "unknown" ? "Checking Bluetooth connection…" :
+    connection.status === "idle" ? "Not connected. Opening Settings disconnects the door." :
+    connection.status === "connecting" ? "Connecting…" :
+    connection.status === "connected" ? "Connected. The app disconnects when you leave Home." :
+    connection.status === "disconnecting" ? "Disconnecting…" :
+    connection.error ?? "Connection failed. Return to Home to try again.";
 
   const handleLogout = async () => {
     if (isLoggingOut) return;
@@ -58,7 +66,7 @@ export function SettingsScreen({ navigation }: Props) {
         <View style={styles.row}>
           <View style={styles.rowText}>
             <Text style={styles.rowTitle}>BLE device</Text>
-            <Text style={styles.rowDescription}>Connection status is not available here yet.</Text>
+            <Text style={styles.rowDescription} accessibilityLiveRegion="polite">{connectionDescription}</Text>
           </View>
         </View>
       </View>
@@ -68,10 +76,15 @@ export function SettingsScreen({ navigation }: Props) {
         <View style={styles.row}>
           <View style={styles.rowText}>
             <Text style={styles.rowTitle}>Haptics</Text>
-            <Text style={styles.rowDescription}>Unlock feedback is not available yet.</Text>
+            <Text style={styles.rowDescription}>Feedback for connection and unlock results.</Text>
           </View>
-          <Switch value={false} disabled accessibilityLabel="Haptics" accessibilityHint="Not available yet." trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
+          <Switch value={hapticsEnabled} disabled={!hapticsReady} onValueChange={(value) => { void setHapticsEnabled(value); }}
+            accessibilityLabel="Haptics" trackColor={{ false: "#334155", true: "#7C3AED" }} thumbColor="#ffffff" />
         </View>
+        {hapticsError && <Text style={styles.logoutError} accessibilityLiveRegion="polite">{hapticsError}</Text>}
+        {!hapticsReady && hapticsError && <Pressable onPress={reloadHaptics} accessibilityRole="button">
+          <Text style={styles.howText}>Retry loading haptics preference</Text>
+        </Pressable>}
         <View style={styles.divider} />
         <View style={styles.row}>
           <View style={styles.rowText}>
@@ -246,6 +259,11 @@ const styles = StyleSheet.create({
     color: "#FCA5A5",
     fontSize: 13,
     marginBottom: 10,
+  },
+  howText: {
+    color: "#A78BFA",
+    fontWeight: "700",
+    marginBottom: 12,
   },
   version: {
     color: "#9CA3AF",

@@ -57,6 +57,7 @@ test("a new connection clears the previous result without hiding an interrupted 
   const hooks = [];
   const effects = [];
   const connections = [];
+  const sharedConnection = [];
   let hookIndex = 0;
   let firstRender = true;
   let resolveUnlock;
@@ -119,7 +120,7 @@ test("a new connection clears the previous result without hiding an interrupted 
   });
   const render = () => {
     hookIndex = 0;
-    const result = exports.useDoorDiscovery();
+    const result = exports.useDoorDiscovery((state) => sharedConnection.push(state));
     if (firstRender) {
       firstRender = false;
       effects.forEach((effect) => effect());
@@ -133,6 +134,7 @@ test("a new connection clears the previous result without hiding an interrupted 
   render();
   await tick();
   render().connectDoor(doorA);
+  assert.equal(sharedConnection.at(-1).status, "connected");
   render().unlockDoor();
   resolveUnlock({ kind: "granted", message: "Device reported unlock." });
   await tick();
@@ -140,6 +142,7 @@ test("a new connection clears the previous result without hiding an interrupted 
   render().connectDoor(doorB);
   assert.equal(render().unlockState.kind, "granted");
   render().disconnectDoor();
+  assert.equal(sharedConnection.at(-1).status, "idle");
   render().connectDoor(doorB);
   assert.equal(render().unlockState, null);
 
@@ -173,15 +176,17 @@ test("a new connection clears the previous result without hiding an interrupted 
   assert.notStrictEqual(secondOutcome, firstOutcome);
 });
 
-test("a new Bluetooth manager waits for the previous controller to finish cleanup", async () => {
+for (const fails of [false, true]) test(`a new Bluetooth manager reports ${fails ? "failed" : "pending"} previous cleanup accurately`, async () => {
   const source = readFileSync(path.join(__dirname, "useDoorDiscovery.ts"), "utf8");
   const javascript = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS },
   }).outputText;
   const exports = {};
   const events = [];
+  const sharedConnection = [];
   let releaseCleanup;
-  const cleanup = new Promise((resolve) => { releaseCleanup = resolve; });
+  let rejectCleanup;
+  const cleanup = new Promise((resolve, reject) => { releaseCleanup = resolve; rejectCleanup = reject; });
   let react;
   const reactProxy = {
     useCallback: (...args) => react.useCallback(...args),
@@ -213,6 +218,7 @@ test("a new Bluetooth manager waits for the previous controller to finish cleanu
   };
   vm.runInNewContext(javascript, {
     exports,
+    console: { warn() {} },
     process: { env: {} },
     require: (name) => name === "react" ? reactProxy : imports[name],
   });
@@ -229,7 +235,7 @@ test("a new Bluetooth manager waits for the previous controller to finish cleanu
         return [initial, (value) => { states[index] = value; }];
       },
     };
-    exports.useDoorDiscovery();
+    exports.useDoorDiscovery((state) => sharedConnection.push(state));
     const cleanups = effects.map((effect) => effect());
     return { states, unmount: () => cleanups.forEach((stop) => stop?.()) };
   };
@@ -242,9 +248,18 @@ test("a new Bluetooth manager waits for the previous controller to finish cleanu
   await tick();
   assert.deepEqual(events, ["create"]);
   assert.ok(second.states.some((value) => typeof value === "string" && value.includes("Waiting for Bluetooth cleanup")));
-  releaseCleanup();
+  assert.equal(sharedConnection.at(-1).status, "disconnecting");
+  if (fails) rejectCleanup(new Error("cleanup failed"));
+  else releaseCleanup();
   await tick();
-  assert.deepEqual(events, ["create", "destroy", "create"]);
+  if (fails) {
+    assert.deepEqual(events, ["create"]);
+    assert.equal(sharedConnection.at(-1).status, "cleanup-error");
+    assert.match(sharedConnection.at(-1).error, /could not be confirmed/i);
+  } else {
+    assert.deepEqual(events, ["create", "destroy", "create"]);
+    assert.equal(sharedConnection.at(-1).status, "idle");
+  }
   second.unmount();
   await tick();
 });

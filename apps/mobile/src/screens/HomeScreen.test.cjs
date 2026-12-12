@@ -8,11 +8,15 @@ const ts = require("typescript");
 function createScreen(platform) {
   const slots = [];
   const announcements = [];
+  const feedback = [];
   let hook = 0;
   let focused = true;
   let appStateListener;
   let unlockState = null;
   let unlockBusy = false;
+  let connection = { status: "connected", door: { doorBleId: 1 }, error: null };
+  const setConnection = () => {};
+  const playFeedback = (value) => feedback.push(value);
   const jsx = (type, props) => ({ type, props });
   const imports = {
     "react/jsx-runtime": { jsx, jsxs: jsx },
@@ -50,10 +54,11 @@ function createScreen(platform) {
     "../ble/useDoorDiscovery": { useDoorDiscovery: () => ({
       bluetoothState: "on", bluetoothError: null,
       discovery: { status: "complete", doors: [], error: null },
-      connection: { status: "connected", door: { doorBleId: 1 }, error: null },
+      connection,
       unlockEnabled: true, unlockState, unlockBusy,
     }) },
     "../components/ProgressIndicator": { ProgressIndicator: "ProgressIndicator" },
+    "../components/MobileFeedbackProvider": { useMobileFeedback: () => ({ setConnection, playFeedback }) },
   };
   const source = readFileSync(path.join(__dirname, "HomeScreen.tsx"), "utf8");
   const code = ts.transpileModule(source, {
@@ -72,7 +77,8 @@ function createScreen(platform) {
     return exports.HomeScreen({ navigation: {}, route: { params: { user: { fullName: "Test", email: "test@example.com" } } } });
   };
   return {
-    announcements, render,
+    announcements, feedback, render,
+    setConnectionState: (value) => { connection = value; },
     setOutcome: (outcome) => { unlockState = outcome; },
     setBusy: (value) => { unlockBusy = value; },
     setFocused: (value) => { focused = value; },
@@ -99,6 +105,38 @@ test("iOS announces each terminal outcome with its title and detail, not progres
   screen.setOutcome({ kind: "unknown", message: "Check the door before trying again." });
   screen.render();
   assert.equal(screen.announcements.length, 5);
+});
+
+test("reports connection transitions and gives feedback only while Home is active", () => {
+  const screen = createScreen("ios");
+  screen.setConnectionState({ status: "connecting", door: { doorBleId: 1 }, error: null });
+  screen.render();
+  screen.setConnectionState({ status: "connected", door: { doorBleId: 1 }, error: null });
+  screen.render();
+  assert.deepEqual(screen.feedback, ["success"]);
+  screen.setFocused(false);
+  screen.setConnectionState({ status: "disconnecting", door: { doorBleId: 1 }, error: null });
+  screen.render();
+  screen.setConnectionState({ status: "cleanup-error", door: { doorBleId: 1 }, error: "Disconnect failed" });
+  screen.render();
+  assert.deepEqual(screen.feedback, ["success"]);
+});
+
+test("gives one haptic for each unlock attempt, including an uncertain write", () => {
+  const screen = createScreen("ios");
+  screen.render();
+  screen.setOutcome({ kind: "working", message: "Working" });
+  screen.render();
+  screen.setOutcome({ kind: "unknown", message: "Waiting for write" });
+  screen.render();
+  screen.setOutcome({ kind: "unknown", message: "Check the door" });
+  screen.render();
+  assert.deepEqual(screen.feedback, ["warning"]);
+  screen.setOutcome({ kind: "working", message: "Working" });
+  screen.render();
+  screen.setOutcome({ kind: "granted", message: "Reported" });
+  screen.render();
+  assert.deepEqual(screen.feedback, ["warning", "success"]);
 });
 
 test("defers iOS announcements until the screen is focused and foregrounded", () => {
