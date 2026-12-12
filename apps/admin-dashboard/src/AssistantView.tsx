@@ -17,6 +17,7 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
   const [result, setResult] = useState<{ question: string; answer: AssistantAnswer } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [sessionInterrupted, setSessionInterrupted] = useState(false);
   const request = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -35,17 +36,22 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
   }, [open]);
 
   useEffect(() => {
-    if (!canUse) {
-      request.current?.abort();
+    if (request.current) {
+      request.current.abort();
       request.current = null;
       setLoading(false);
-      setOpen(false);
+      if (canUse) setSessionInterrupted(true);
     }
-    return () => {
-      request.current?.abort();
-      request.current = null;
-    };
+    if (!canUse) {
+      setOpen(false);
+      setSessionInterrupted(false);
+    }
   }, [token, canUse]);
+
+  useEffect(() => () => {
+    request.current?.abort();
+    request.current = null;
+  }, []);
 
   const close = () => {
     setOpen(false);
@@ -54,6 +60,7 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (request.current) return;
+    setSessionInterrupted(false);
     const text = question.trim();
     if (!text || text.length > 1000) {
       setError("Enter a question of 1 to 1000 characters.");
@@ -121,6 +128,7 @@ export function AssistantView({ token, onUnauthorized, canUse }: {
           <p className="read-only-note">Questions may be sent to a configured external model. Avoid sensitive information. Time windows may use the latest recorded event as their reference, and records can include both credential decisions and door events.</p>
           {loading && <p role="status">Waiting for the assistant…</p>}
           {error && <div className="login-error" role="alert">{error}</div>}
+          {sessionInterrupted && <div className="login-error" role="alert">Your session changed while the assistant was answering. Please ask again.</div>}
           {result && <section className="assistant-answer" aria-label="Assistant response">
             <h3>Your question</h3><p className="assistant-text">{result.question}</p>
             <h3>Answer</h3><p className="assistant-text">{result.answer.answer}</p>
