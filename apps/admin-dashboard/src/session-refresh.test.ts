@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isCurrentSession, login, logout, refresh, restore } from "./auth";
+import { hasPendingLogout, isCurrentSession, login, logout, refresh, restore } from "./auth";
 
 function useLocks() {
   let tail: Promise<unknown> = Promise.resolve();
@@ -157,6 +157,24 @@ describe("coordinated dashboard sessions", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await logout(restored!.accessToken, restored!.generation);
     await expect(restore()).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("exposes a failed coordinated logout until it is explicitly retried", async () => {
+    useLocks();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(tokens())
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const session = await login("admin@example.com", "password");
+    await expect(logout(session.accessToken, session.generation)).rejects.toThrow("could not be confirmed");
+    expect(hasPendingLogout(session)).toBe(true);
+    expect(hasPendingLogout({ ...session, generation: "different-generation" })).toBe(false);
+    await expect(refresh(session)).rejects.toThrow("cannot be safely resumed");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await logout(session.accessToken, session.generation);
+    expect(hasPendingLogout(session)).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 

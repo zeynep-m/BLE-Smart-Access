@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./styles.css";
 import { dashboardTitle } from "./config";
-import { isCurrentSession, listenForSessionChanges, login, logout, refresh, restore, type DashboardSession } from "./auth";
+import { hasPendingLogout, isCurrentSession, listenForSessionChanges, login, logout, refresh, restore, type DashboardSession } from "./auth";
 import { UsersView } from "./UsersView";
 import { DoorsView } from "./DoorsView";
 import { AccessRecordsView } from "./AccessRecordsView";
@@ -62,11 +62,14 @@ export function App() {
   const [sessionNotice, setSessionNotice] = useState("");
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<{ session: DashboardSession; message: string } | null>(null);
+  const [otherLogoutPending, setOtherLogoutPending] = useState(false);
   const [role, setRole] = useState<AdminRole>("Administrator");
   const activeSession = useRef(session);
   activeSession.current = session;
   const refreshing = useRef<Promise<void> | null>(null);
   const logoutPending = useRef(false);
+  const logoutUnconfirmed = useRef(false);
+  logoutUnconfirmed.current = (logoutError !== null && logoutError.session === session) || otherLogoutPending;
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -88,7 +91,11 @@ export function App() {
     return () => { cancelled = true; };
   }, []);
   const startRefresh = useCallback((current: DashboardSession) => {
-    if (refreshing.current || logoutPending.current || activeSession.current !== current) return;
+    if (refreshing.current || logoutPending.current || logoutUnconfirmed.current || activeSession.current !== current) return;
+    if (hasPendingLogout(current)) {
+      setOtherLogoutPending(true);
+      return;
+    }
     const request = refresh(current).then((next) => {
       if (!mounted.current || activeSession.current !== current) return;
       if (!isCurrentSession(next)) {
@@ -101,9 +108,14 @@ export function App() {
       setSession(next);
     }).catch(() => {
       if (!mounted.current || activeSession.current !== current) return;
+      const pendingLogout = hasPendingLogout(current);
+      if (pendingLogout && Date.now() < current.expiresAt) {
+        setOtherLogoutPending(true);
+        return;
+      }
       activeSession.current = null;
       setSession(null);
-      setSessionNotice(logoutPending.current
+      setSessionNotice(logoutPending.current || pendingLogout
         ? "Your session could not be refreshed and logout was not confirmed. Sign in again."
         : "Your session could not be refreshed. Sign in again.");
     }).finally(() => {
@@ -114,6 +126,16 @@ export function App() {
   const handleUnauthorized = useCallback((token: string) => {
     const current = activeSession.current;
     if (!current || current.accessToken !== token || refreshing.current || logoutPending.current) return;
+    if (logoutUnconfirmed.current || hasPendingLogout(current)) {
+      if (Date.now() >= current.expiresAt) {
+        activeSession.current = null;
+        setSession(null);
+        setSessionNotice("Your session expired and log out was not confirmed. Sign in again.");
+      } else {
+        setOtherLogoutPending(hasPendingLogout(current));
+      }
+      return;
+    }
     if (current.generation && Date.now() >= current.expiresAt - 60_000) {
       startRefresh(current);
       return;
@@ -146,12 +168,21 @@ export function App() {
   useEffect(() => {
     if (!session || loggingOut) return;
     const now = Date.now();
-    const refreshAt = session.generation
+    const unconfirmed = (logoutError !== null && logoutError.session === session) || otherLogoutPending;
+    const refreshAt = session.generation && !unconfirmed
       ? Math.max(now + (session.expiresAt - now) / 2, session.expiresAt - 60_000)
       : session.expiresAt;
     const expireOrRefresh = () => {
       if (activeSession.current !== session || logoutPending.current) return;
-      if (session.generation && Date.now() >= refreshAt) {
+      if (unconfirmed || hasPendingLogout(session)) {
+        if (Date.now() >= session.expiresAt) {
+          activeSession.current = null;
+          setSession(null);
+          setSessionNotice("Your session expired and log out was not confirmed. Sign in again.");
+        } else if (!unconfirmed) {
+          setOtherLogoutPending(true);
+        }
+      } else if (session.generation && Date.now() >= refreshAt) {
         startRefresh(session);
       } else if (Date.now() >= session.expiresAt) {
         activeSession.current = null;
@@ -162,10 +193,14 @@ export function App() {
     const timer = window.setTimeout(expireOrRefresh, Math.max(0, refreshAt - Date.now()));
     document.addEventListener("visibilitychange", expireOrRefresh);
     const checkSession = () => {
-      if (activeSession.current !== session || isCurrentSession(session)) return;
-      activeSession.current = null;
-      setSession(null);
-      setSessionNotice("Your session is no longer available. Sign in again.");
+      if (activeSession.current !== session) return;
+      if (isCurrentSession(session)) {
+        setOtherLogoutPending(hasPendingLogout(session));
+      } else {
+        activeSession.current = null;
+        setSession(null);
+        setSessionNotice("Your session is no longer available. Sign in again.");
+      }
     };
     const stopListening = listenForSessionChanges(checkSession);
     checkSession();
@@ -174,11 +209,11 @@ export function App() {
       document.removeEventListener("visibilitychange", expireOrRefresh);
       stopListening();
     };
-  }, [session, loggingOut, startRefresh]);
+  }, [session, loggingOut, logoutError, otherLogoutPending, startRefresh]);
 
   if (restoring) return <main className="login-screen"><p role="status">Checking session…</p></main>;
   if (!session) {
-    return <LoginScreen onLogin={(nextSession) => { activeSession.current = nextSession; setSessionNotice(""); setLogoutError(null); setSession(nextSession); }} sessionNotice={sessionNotice} />;
+    return <LoginScreen onLogin={(nextSession) => { activeSession.current = nextSession; setSessionNotice(""); setLogoutError(null); setOtherLogoutPending(false); setSession(nextSession); }} sessionNotice={sessionNotice} />;
   }
 
   const handleLogout = async () => {
@@ -222,6 +257,7 @@ export function App() {
             <div><strong>{session.user.fullName || session.user.email}</strong><span>{session.user.email}</span></div>
           </div>
           {logoutError?.session === session && <div className="login-error" role="alert">{logoutError.message}</div>}
+          {otherLogoutPending && logoutError?.session !== session && <div className="login-error" role="alert">Log out has not been confirmed. Please retry.</div>}
           <button className="logout" type="button" onClick={handleLogout} disabled={loggingOut}>{loggingOut ? "Logging out…" : "Log out"}</button>
         </div>
       </aside>

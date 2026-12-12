@@ -224,6 +224,17 @@ export function isCurrentSession(session: DashboardSession): boolean {
   }
 }
 
+export function hasPendingLogout(session: DashboardSession): boolean {
+  if (!session.generation) return false;
+  try {
+    const state = readAuthState();
+    return state?.generation === session.generation && state.pending === "logout";
+  } catch (error) {
+    console.warn("Could not read dashboard logout state.", error);
+    return false;
+  }
+}
+
 export function listenForSessionChanges(callback: () => void): () => void {
   const listener = (event: StorageEvent) => {
     if (event.key === STATE_KEY || event.key === null) callback();

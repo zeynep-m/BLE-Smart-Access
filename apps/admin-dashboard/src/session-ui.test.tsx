@@ -5,14 +5,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./main";
 import { login, logout, refresh, restore } from "./auth";
 
-const view = vi.hoisted(() => ({ unauthorized: () => {} }));
+const view = vi.hoisted(() => ({ unauthorized: () => {}, sessionChanged: () => {}, logoutPending: false }));
 vi.mock("./auth", () => ({
   login: vi.fn(),
   logout: vi.fn(),
   refresh: vi.fn(),
   restore: vi.fn(),
   isCurrentSession: () => true,
-  listenForSessionChanges: () => () => {},
+  hasPendingLogout: () => view.logoutPending,
+  listenForSessionChanges: (callback: () => void) => { view.sessionChanged = callback; return () => {}; },
 }));
 vi.mock("./UsersView", () => ({
   UsersView: ({ token, onUnauthorized }: { token: string; onUnauthorized: (token: string) => void }) => {
@@ -30,6 +31,7 @@ afterEach(() => {
   cleanup();
   vi.resetAllMocks();
   vi.useRealTimers();
+  view.logoutPending = false;
 });
 
 describe("dashboard session lifecycle", () => {
@@ -153,5 +155,69 @@ describe("dashboard session lifecycle", () => {
     await act(async () => { failLogout(new Error("Cannot confirm logout")); });
     expect(screen.getByRole("alert").textContent).toBe("Cannot confirm logout");
     expect(screen.getByText("old-token")).toBeTruthy();
+  });
+
+  it("keeps a failed coordinated logout available for retry until expiry", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const session = {
+      accessToken: "old-token", expiresAt: now + 120_000, generation: "generation",
+      user: { email: "admin@example.com", fullName: "Admin" },
+    };
+    vi.mocked(restore).mockResolvedValue(session);
+    vi.mocked(logout).mockRejectedValueOnce(new Error("Cannot confirm logout")).mockResolvedValueOnce();
+    vi.mocked(refresh).mockRejectedValue(new Error("Pending logout"));
+    await act(async () => { render(<App />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Log out" })); });
+    expect(screen.getByRole("alert").textContent).toBe("Cannot confirm logout");
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    await act(async () => { view.unauthorized(); });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(screen.getByText("old-token")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("Cannot confirm logout");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Log out" })); });
+    expect(logout).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Log in" })).toBeTruthy();
+  });
+
+  it("expires rather than refreshing after another tab leaves logout pending", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const session = {
+      accessToken: "old-token", expiresAt: now + 120_000, generation: "generation",
+      user: { email: "admin@example.com", fullName: "Admin" },
+    };
+    vi.mocked(restore).mockResolvedValue(session);
+    vi.mocked(refresh).mockRejectedValue(new Error("Pending logout"));
+    await act(async () => { render(<App />); });
+    view.logoutPending = true;
+    await act(async () => { view.sessionChanged(); });
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(screen.getByText("old-token")).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(screen.getByRole("button", { name: "Log in" })).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toMatch(/log.?out.*not confirmed/i);
+  });
+
+  it("keeps the session when a queued refresh loses a race to another tab's logout", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const session = {
+      accessToken: "old-token", expiresAt: now + 120_000, generation: "generation",
+      user: { email: "admin@example.com", fullName: "Admin" },
+    };
+    let rejectRefresh!: (error: Error) => void;
+    vi.mocked(restore).mockResolvedValue(session);
+    vi.mocked(refresh).mockReturnValue(new Promise((_resolve, reject) => { rejectRefresh = reject; }));
+    await act(async () => { render(<App />); });
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    view.logoutPending = true;
+    await act(async () => { rejectRefresh(new Error("Pending logout")); });
+    expect(screen.getByText("old-token")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toMatch(/log.?out.*not.*confirmed/i);
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(screen.getByRole("button", { name: "Log in" })).toBeTruthy();
   });
 });
