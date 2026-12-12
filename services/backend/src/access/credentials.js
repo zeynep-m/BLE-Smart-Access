@@ -27,6 +27,10 @@ const MAX_CLOCK_SKEW_MS = 5 * 60_000;
 // CE wants a UUID in door_id. A bleId that matches no door is sent as the nil UUID with context.door = null,
 // so CE answers DOOR_UNKNOWN (review of PR #61) instead of INVALID_REQUEST.
 export const UNKNOWN_DOOR_ID = "00000000-0000-0000-0000-000000000000";
+// SW-T40: a retry that carries the same requestId gets the credential it was already given (the first response was
+// lost: network drop, timeout) instead of OUTSTANDING_CREDENTIAL for the rest of the minute. Kept in memory only,
+// one entry per user, until the credential expires; a backend restart just means the normal 403 again.
+const REPLAY_PRUNE_AT = 1_000;
 // Attempts when the policy changes between CE's decision and storing the issuance.
 const MAX_ATTEMPTS = 3;
 // A person opens a few doors a minute at most; this only stops a stuck or abusive client.
@@ -46,7 +50,7 @@ const MESSAGES = {
 
 export function validateCredentialRequest(body) {
   const details = [];
-  rejectUnknown(body, ["doorId", "deviceChallenge", "clientTimestamp", "rssi"], details);
+  rejectUnknown(body, ["doorId", "deviceChallenge", "clientTimestamp", "rssi", "requestId"], details);
   // The contract has the door UUID; the bleId the door advertises (u32) is accepted too.
   const doorId = body.doorId;
   const byUuid = typeof doorId === "string" && isUuid(doorId);
@@ -61,8 +65,13 @@ export function validateCredentialRequest(body) {
   if ("rssi" in body && (!Number.isInteger(body.rssi) || body.rssi < -127 || body.rssi > 20)) {
     details.push({ field: "rssi", issue: "must be an integer dBm between -127 and 20" });
   }
+  if ("requestId" in body && (typeof body.requestId !== "string" || !isUuid(body.requestId))) {
+    details.push({ field: "requestId", issue: "must be a UUID" });
+  }
   if (details.length) throw validationFailed(details);
-  return { door: byUuid ? { uuid: doorId.toLowerCase() } : { bleId: doorId }, challenge: body.deviceChallenge, rssi: body.rssi ?? null };
+  const input = { door: byUuid ? { uuid: doorId.toLowerCase() } : { bleId: doorId }, challenge: body.deviceChallenge, rssi: body.rssi ?? null };
+  if ("requestId" in body) input.requestId = body.requestId.toLowerCase();
+  return input;
 }
 
 const iso = (value) => (value == null ? null : new Date(value).toISOString());
@@ -204,21 +213,79 @@ const recordDecision = (db, { userId, doorId, decision, reasonCode, credentialId
     [randomUUID(), userId, doorId, decision, reasonCode, credentialId, evaluatedAt, rssi],
   );
 
-export function createCredentialHandlers({ pool, ce, log = console }) {
+export function createCredentialHandlers({ pool, ce, log = console, now = Date.now }) {
+  // userId -> the last credential issued with a requestId (SW-T40). inFlight: "<userId>:<requestId>" -> promise, so a
+  // retry that arrives while the first request is still being decided waits for it instead of asking CE again.
+  const issuedByRequest = new Map();
+  const inFlight = new Map();
+
   return {
     async request({ auth, body }) {
       const input = validateCredentialRequest(body);
       const userId = auth.user.id;
-      for (let attempt = 1; ; attempt += 1) {
-        const outcome = await attemptOnce(input, userId);
-        if (outcome !== "policy-changed") return outcome;
-        if (attempt >= MAX_ATTEMPTS) {
-          log.error?.("[access] the policy kept changing while CE decided; giving up");
-          throw ceUnavailable();
-        }
+      if (!input.requestId) return decide(input, userId);
+      const key = `${userId}:${input.requestId}`;
+      const running = inFlight.get(key);
+      if (running) return running;
+      const work = (async () => (await replay(input, userId)) ?? remember(input, userId, await decide(input, userId)))();
+      inFlight.set(key, work);
+      try {
+        return await work;
+      } finally {
+        inFlight.delete(key);
       }
     },
   };
+
+  async function decide(input, userId) {
+    for (let attempt = 1; ; attempt += 1) {
+      const outcome = await attemptOnce(input, userId);
+      if (outcome !== "policy-changed") return outcome;
+      if (attempt >= MAX_ATTEMPTS) {
+        log.error?.("[access] the policy kept changing while CE decided; giving up");
+        throw ceUnavailable();
+      }
+    }
+  }
+
+  // The same requestId, door and challenge as the user's last grant, and that credential is still issued (not expired,
+  // not revoked by an admin since): answer with it again. No new decision is recorded; it is the same issuance.
+  async function replay(input, userId) {
+    const last = issuedByRequest.get(userId);
+    if (!last) return null;
+    if (last.expiresAt <= now()) {
+      issuedByRequest.delete(userId);
+      return null;
+    }
+    if (last.requestId !== input.requestId || last.challenge !== input.challenge ||
+        JSON.stringify(last.door) !== JSON.stringify(input.door)) return null;
+    const row = await pool.query(
+      "SELECT 1 FROM credential_issuances WHERE credential_id = $1 AND user_id = $2 AND credential_status = 'issued' AND expires_at > now()",
+      [last.issuanceId, userId],
+    );
+    if (!row.rows.length) {
+      issuedByRequest.delete(userId);
+      return null;
+    }
+    return { status: 201, body: last.body };
+  }
+
+  function remember(input, userId, outcome) {
+    if (outcome.status !== 201) return outcome;
+    if (issuedByRequest.size >= REPLAY_PRUNE_AT) {
+      for (const [id, entry] of issuedByRequest) if (entry.expiresAt <= now()) issuedByRequest.delete(id);
+    }
+    const c = outcome.body.credential;
+    issuedByRequest.set(userId, {
+      requestId: input.requestId,
+      door: input.door,
+      challenge: input.challenge,
+      issuanceId: hexToUuid(c.credentialId),
+      expiresAt: Date.parse(c.expiresAt),
+      body: outcome.body,
+    });
+    return outcome;
+  }
 
   async function attemptOnce(input, userId) {
     const { doorId, context } = await loadContext(pool, userId, input.door);

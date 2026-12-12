@@ -27,6 +27,16 @@ describe("credential request input", () => {
     );
     assert.throws(() => validateCredentialRequest({ doorId: 0, deviceChallenge: "q3Jx0b9mT2eYvC1kZf4w8A" }), { status: 400 });
   });
+
+  test("optional requestId (SW-T40) must be a UUID and is kept in lower case", () => {
+    const id = randomUUID();
+    assert.equal(validateCredentialRequest({ doorId: 7, deviceChallenge: "q3Jx0b9mT2eYvC1kZf4w8A", requestId: id.toUpperCase() }).requestId, id);
+    assert.equal("requestId" in validateCredentialRequest({ doorId: 7, deviceChallenge: "q3Jx0b9mT2eYvC1kZf4w8A" }), false);
+    for (const requestId of ["x", 7, null, ""]) {
+      assert.throws(() => validateCredentialRequest({ doorId: 7, deviceChallenge: "q3Jx0b9mT2eYvC1kZf4w8A", requestId }),
+        (e) => e.status === 400 && e.details[0].field === "requestId");
+    }
+  });
 });
 
 // Stand-in for POST /internal/v1/access/check: GRANTED when the context has an active user, an active door
@@ -415,6 +425,89 @@ describe("POST /api/v1/access/credentials (PostgreSQL)", { skip: !url && "TEST_D
         admin.release();
         await restore();
       }
+    });
+  });
+
+  // SW-T40: the app retries a lost or timed-out issuance with the same requestId.
+  describe("retry with the same requestId", () => {
+    const issuedRows = () =>
+      pool.query("SELECT credential_id, credential_status FROM credential_issuances WHERE user_id = $1", [userId]).then((r) => r.rows);
+    const grantedCount = () =>
+      pool.query("SELECT count(*)::int AS n FROM access_decisions WHERE user_id = $1 AND decision = 'granted'", [userId]).then((r) => r.rows[0].n);
+
+    test("returns the same credential again: CE asked once, one issuance, one decision", async () => {
+      await clearIssued();
+      const body = { doorId: doorBle, deviceChallenge: challenge(), requestId: randomUUID() };
+      const asked = ce.state.requests.length;
+      const granted = await grantedCount();
+      const first = await ask(body);
+      const again = await ask({ ...body, requestId: body.requestId.toUpperCase() });
+      assert.equal(first.status, 201);
+      assert.deepEqual([again.status, again.body], [201, first.body]);
+      assert.equal(ce.state.requests.length, asked + 1);
+      assert.equal((await issuedRows()).length, 1);
+      assert.equal(await grantedCount(), granted + 1);
+    });
+
+    test("another requestId, challenge or door is a new request: OUTSTANDING_CREDENTIAL as before", async () => {
+      await clearIssued();
+      const body = { doorId: doorBle, deviceChallenge: challenge(), requestId: randomUUID() };
+      assert.equal((await ask(body)).status, 201);
+      for (const other of [{ requestId: randomUUID() }, { deviceChallenge: challenge() }, { doorId }, { requestId: undefined }]) {
+        const res = await ask({ ...body, ...other });
+        assert.deepEqual([res.status, res.body.reasonCode], [403, "OUTSTANDING_CREDENTIAL"], JSON.stringify(other));
+      }
+      assert.equal((await ask(body)).status, 201, "the original retry still works");
+    });
+
+    test("parallel retries share one decision", async () => {
+      await clearIssued();
+      const body = { doorId, deviceChallenge: challenge(), requestId: randomUUID() };
+      const asked = ce.state.requests.length;
+      const [a, b] = await Promise.all([ask(body), ask(body)]);
+      assert.deepEqual([a.status, b.status], [201, 201]);
+      assert.equal(a.body.credential.credentialId, b.body.credential.credentialId);
+      assert.equal(ce.state.requests.length, asked + 1);
+    });
+
+    test("a credential revoked or expired since is never handed out again; CE decides anew", async () => {
+      await clearIssued();
+      const body = { doorId, deviceChallenge: challenge(), requestId: randomUUID() };
+      const first = await ask(body);
+      await pool.query("UPDATE credential_issuances SET credential_status = 'revoked' WHERE user_id = $1", [userId]);
+      const asked = ce.state.requests.length;
+      const again = await ask(body);
+      assert.equal(ce.state.requests.length, asked + 1, "CE was asked");
+      assert.equal(again.status, 201);
+      assert.notEqual(again.body.credential.credentialId, first.body.credential.credentialId);
+
+      await pool.query(
+        "UPDATE credential_issuances SET issued_at = now() - interval '2 minutes', expires_at = now() - interval '1 minute' WHERE user_id = $1",
+        [userId],
+      );
+      const third = await ask(body);
+      assert.equal(third.status, 201);
+      assert.notEqual(third.body.credential.credentialId, again.body.credential.credentialId);
+      await clearIssued();
+    });
+
+    test("a denial is not remembered: the retry asks CE again", async () => {
+      const body = { doorId, deviceChallenge: challenge(), requestId: randomUUID() };
+      const asked = ce.state.requests.length;
+      const res = await ask(body, { as: `mobile:${strangerId}` });
+      assert.equal(res.body.reasonCode, "NO_PERMISSION");
+      await ask(body, { as: `mobile:${strangerId}` });
+      assert.equal(ce.state.requests.length, asked + 2);
+    });
+
+    test("the requestId of another user never returns this user's credential", async () => {
+      await clearIssued();
+      const body = { doorId, deviceChallenge: challenge(), requestId: randomUUID() };
+      const mine = await ask(body);
+      const theirs = await ask(body, { as: `mobile:${strangerId}` });
+      assert.equal(mine.status, 201);
+      assert.deepEqual([theirs.status, theirs.body.reasonCode], [403, "NO_PERMISSION"]);
+      await clearIssued();
     });
   });
 
