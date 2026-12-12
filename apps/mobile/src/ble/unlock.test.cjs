@@ -137,9 +137,9 @@ for (const failure of ["abort", "timeout", "write", "notification", "malformed"]
   });
 }
 
-test("a backend network failure does not retry or write", async () => {
+test("an error from the auth layer (not a network error) is not retried", async () => {
   let attempts = 0;
-  const f = fixture({ issue: async () => { attempts++; throw Error("network"); } });
+  const f = fixture({ issue: async () => { attempts++; throw Error("Your session has expired. Please sign in again."); } });
   const result = await unlockDoor(7, new AbortController().signal, f.deps);
   assert.equal(result.kind, "error");
   assert.match(result.message, /wait a minute/i);
@@ -147,22 +147,125 @@ test("a backend network failure does not retry or write", async () => {
   assert.ok(!f.calls.includes("write"));
 });
 
-test("credential issuance timeout aborts the request without writing or retrying", async () => {
-  let issueSignal;
-  let attempts = 0;
+test("credential issuance timeouts are retried with the same request id, then give up without writing", async () => {
+  const signals = [];
+  const ids = new Set();
   const f = fixture({
     issueTimeoutMs: 10,
-    issue: async (_door, _challenge, signal) => {
-      attempts++;
-      issueSignal = signal;
+    issueRetryDelaysMs: [1, 1],
+    issue: async (_door, _challenge, id, signal) => {
+      signals.push(signal);
+      ids.add(id);
       return new Promise(() => {});
     },
   });
   const result = await unlockDoor(7, new AbortController().signal, f.deps);
   assert.equal(result.kind, "error");
   assert.match(result.message, /wait a minute/i);
-  assert.equal(issueSignal.aborted, true);
-  assert.equal(attempts, 1);
+  assert.equal(signals.length, 3);
+  assert.ok(signals.every((s) => s.aborted));
+  assert.deepEqual([...ids], [requestId]);
+  assert.ok(!f.calls.includes("write"));
+});
+
+// SW-T40: retry of the credential request before anything is written to the door.
+const grantedResponse = () => Response.json({ decision: "GRANTED", reasonCode: "OK", credential: { blob: credential } }, { status: 201 });
+function flaky(failures, { delays = [1, 1] } = {}) {
+  const seen = [];
+  const f = fixture({
+    issueRetryDelaysMs: delays,
+    issue: async (id, challenge, rid) => {
+      seen.push([id, challenge, rid]);
+      const failure = failures[seen.length - 1];
+      if (failure === "offline") throw new TypeError("Network request failed");
+      if (typeof failure === "number") return new Response(null, { status: failure });
+      if (failure instanceof Response) return failure;
+      return grantedResponse();
+    },
+  });
+  return { f, seen };
+}
+
+test("network drops and 5xx are retried with the same door, challenge and request id, then the door is opened", async () => {
+  for (const failures of [["offline", "offline"], [503], [502, "offline"], [500], [504]]) {
+    const { f, seen } = flaky(failures);
+    const result = unlockDoor(7, new AbortController().signal, f.deps);
+    await f.written;
+    f.result(granted);
+    assert.equal((await result).kind, "granted", JSON.stringify(failures));
+    assert.equal(seen.length, failures.length + 1);
+    assert.ok(seen.every((call) => JSON.stringify(call) === JSON.stringify([7, "test-challenge", requestId])));
+    assert.equal(f.calls.filter((c) => c === "write").length, 1);
+    assert.equal(f.sent.request_id, requestId);
+  }
+});
+
+test("no network at all: an offline outcome that asks for a connection, nothing written", async () => {
+  const { f, seen } = flaky(["offline", "offline", "offline"]);
+  const result = await unlockDoor(7, new AbortController().signal, f.deps);
+  assert.equal(result.kind, "offline");
+  assert.match(result.message, /no internet connection/i);
+  assert.equal(seen.length, 3);
+  assert.ok(!f.calls.includes("write"));
+});
+
+test("the server answered at least once: not called offline, the usual error", async () => {
+  const { f } = flaky(["offline", 503, "offline"]);
+  const result = await unlockDoor(7, new AbortController().signal, f.deps);
+  assert.equal(result.kind, "error");
+  assert.ok(!f.calls.includes("write"));
+});
+
+test("a denial or a client error is final, never retried", async () => {
+  for (const [status, kind] of [[403, "denied"], [400, "error"], [404, "error"]]) {
+    const { f, seen } = flaky([status]);
+    assert.equal((await unlockDoor(7, new AbortController().signal, f.deps)).kind, kind);
+    assert.equal(seen.length, 1, String(status));
+  }
+});
+
+test("retries stop when the challenge would be too old, and honour Retry-After", async () => {
+  let clock = 0;
+  const { f, seen } = flaky(["offline", "offline", "offline"], { delays: [1, 1] });
+  f.deps.now = () => clock;
+  f.deps.issueBudgetMs = 1_000;
+  const issue = f.deps.issue;
+  f.deps.issue = (...args) => { clock += 600; return issue(...args); };
+  assert.equal((await unlockDoor(7, new AbortController().signal, f.deps)).kind, "offline");
+  assert.equal(seen.length, 2, "the third attempt would start after the budget");
+
+  const limited = flaky([new Response(null, { status: 429, headers: { "retry-after": "60" } })]);
+  assert.equal((await unlockDoor(7, new AbortController().signal, limited.f.deps)).kind, "error");
+  assert.equal(limited.seen.length, 1, "a minute is longer than the challenge lives");
+
+  const shortWait = flaky([new Response(null, { status: 429, headers: { "retry-after": "1" } })], { delays: [1] });
+  const started = Date.now();
+  const result = unlockDoor(7, new AbortController().signal, shortWait.f.deps);
+  await shortWait.f.written;
+  assert.ok(Date.now() - started >= 950, "waited for Retry-After");
+  shortWait.f.result(granted);
+  assert.equal((await result).kind, "granted");
+});
+
+test("cancelling while waiting to retry stops at once, without another request", async () => {
+  const controller = new AbortController();
+  const { f, seen } = flaky(["offline", "offline"], { delays: [5_000, 5_000] });
+  const result = unlockDoor(7, controller.signal, f.deps);
+  while (seen.length < 1) await tick();
+  controller.abort();
+  assert.equal((await result).kind, "error");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(seen.length, 1);
+  assert.ok(!f.calls.includes("write"));
+});
+
+test("a lost BLE notification during retries stops them", async () => {
+  const { f, seen } = flaky(["offline", "offline"], { delays: [20, 20] });
+  const result = unlockDoor(7, new AbortController().signal, f.deps);
+  while (seen.length < 1) await tick();
+  f.fail();
+  assert.equal((await result).kind, "error");
+  assert.equal(seen.length, 1);
   assert.ok(!f.calls.includes("write"));
 });
 

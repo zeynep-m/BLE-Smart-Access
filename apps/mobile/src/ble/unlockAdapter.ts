@@ -30,8 +30,8 @@ export function unlockConnectedDoor(
     onPendingWrite,
     readStatus: () => readDeviceStatus(device, doorBleId),
     readChallenge: () => readFreshChallenge(device),
-    issue: (id, challenge, issueSignal) =>
-      post("/access/credentials", { doorId: id, deviceChallenge: challenge }, issueSignal),
+    issue: (id, challenge, requestId, issueSignal) =>
+      post("/access/credentials", { doorId: id, deviceChallenge: challenge, requestId }, issueSignal),
     requestId: () => uuid.v4(),
     subscribe: (onValue, onError) => {
       const monitor = device.monitorCharacteristicForService(

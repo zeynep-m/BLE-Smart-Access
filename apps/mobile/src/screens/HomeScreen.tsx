@@ -35,6 +35,7 @@ function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {
     case "denied": return "Access denied";
     case "unknown": return "Outcome unknown";
     case "error": return "Unlock unavailable";
+    case "offline": return "Connection needed";
   }
 }
 

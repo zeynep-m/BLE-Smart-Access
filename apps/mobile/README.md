@@ -81,14 +81,23 @@ connected door's status and a fresh challenge, asks the authenticated backend
 for a credential, and sends it only after response notifications are reported
 enabled and the reported MTU can hold the response. A timeout, disconnect,
 write error, or ambiguous response after sending is shown as an unknown outcome;
-the app never retries automatically. If a Bluetooth write is still pending when
+the app never retries anything after the write has started. Before that, the
+credential request alone is retried (SW-T40) with the same `requestId` and
+challenge after a network error, a timeout, `5xx` or `429`: up to 3 attempts
+(0.5 s and 1.5 s apart, `Retry-After` honoured), at most 30 s after the
+challenge was read, and not after the BLE connection or its notifications fail.
+The backend answers a retry with the credential it already issued, so a lost
+response no longer means waiting a minute. If no attempt reached the server,
+the outcome is "Connection needed": the phone must be online to get a door key
+(ADR-0003, nothing is stored on the phone for offline use). If a Bluetooth write is still pending when
 the outcome becomes unknown, another attempt or connection is blocked until the
 write settles, including during app Bluetooth cleanup. If it never finishes,
 stop testing and check the door. On iOS, terminal outcomes are announced
 for VoiceOver when Home is focused and the app is in the foreground. A new
 connection waits for any in-progress unlock to settle and clears the previous result. Credentials and challenges are
 not stored or logged. The backend can block another issuance while the previous
-credential is outstanding, even after a confirmed unlock. Until device log sync
+credential is outstanding, even after a confirmed unlock (a retry of the same
+attempt is the exception). Until device log sync
 is available, this can mean waiting for the credential to expire (currently
 about a minute).
 
