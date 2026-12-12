@@ -23,6 +23,28 @@ npm run lint
 
 The health endpoint is available at `http://localhost:3000/health`.
 
+## Access-log query measurement
+
+An isolated PostgreSQL 18 instance was populated with 100,000 synthetic door
+events and 100,000 synthetic credential decisions across 100 synthetic users and
+20 doors. No risk scores were populated. After `ANALYZE`, one
+`EXPLAIN (ANALYZE, BUFFERS)` of the existing first-page query (51 rows) took
+2,972 ms without a filter and 55 ms filtered to one user. The unfiltered plan
+visited all 200,000 records and performed a risk-score lookup for each.
+Adding candidate time-and-ID ordering indexes in the disposable database did not
+change that plan; a second run took 2,898 ms and 48 ms respectively. These are
+single local database executions, not API latency or a stress test. The
+synthetic data, empty risk-score table and environment limit their
+representativeness; further query and workload testing is needed before
+choosing an optimization.
+
+On a regenerated fixture with the candidate indexes, a simplified page-first
+prototype took 6 ms and used a merge of the two time indexes before looking up
+risk scores. It did not return the full API shape or support the existing
+filters, so this is not a comparable implementation or a verified improvement.
+Any production rewrite needs equivalence tests for filters, risk scores and
+cursor pagination, plus measurements on representative data.
+
 ## Local database
 
 From the repository root, copy `.env.example` to `.env`, then run:

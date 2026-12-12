@@ -69,8 +69,10 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
   };
 
   const handleError = (failure: unknown) => {
-    if (failure instanceof UserApiError && failure.status === 401) onUnauthorized(token);
-    else {
+    if (failure instanceof UserApiError && failure.status === 401) {
+      setActionError("The change was not saved. Once your session is refreshed, please try again.");
+      onUnauthorized(token);
+    } else {
       setActionUncertain(!(failure instanceof UserApiError) || failure.outcomeUnknown);
       setActionError(failure instanceof Error ? failure.message : "Could not confirm the change. Refresh the list before retrying.");
     }

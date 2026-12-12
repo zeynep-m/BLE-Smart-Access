@@ -74,8 +74,10 @@ export function PermissionsView({ token, canEdit, onUnauthorized }: Props) {
     window.setTimeout(() => { if (target?.isConnected) target.focus(); }, 0);
   };
   const handleError = (failure: unknown) => {
-    if (failure instanceof PermissionApiError && failure.status === 401) onUnauthorized(token);
-    else {
+    if (failure instanceof PermissionApiError && failure.status === 401) {
+      setActionError("The change was not saved. Once your session is refreshed, please try again.");
+      onUnauthorized(token);
+    } else {
       setUncertain(!(failure instanceof PermissionApiError) || failure.outcomeUnknown);
       setActionError(failure instanceof Error ? failure.message : "Could not confirm the change. Close and refresh before retrying.");
     }
