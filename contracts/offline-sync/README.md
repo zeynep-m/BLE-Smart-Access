@@ -51,9 +51,9 @@ Who is on a door's list: every user with a grant on that door whose account was 
 - A record is written to flash (fsync) before the door reports the result over BLE.
 - `seq` is per device, starts at 1, and is never reused: the next `seq` is persisted before the record that uses it.
 - A torn last record after a power cut is discarded at boot.
-- The queue holds 1,000 records. The current firmware overwrites the oldest record when it is full and counts it in `dropped`, which is not sent to the backend. The behaviour when full is still open ([OQ-14](../../docs/architecture/ce-open-questions.md)); the SW proposal is to keep every record that has no signed ack and refuse new electronic unlocks while the queue is full.
+- Queue capacity and behaviour when full are an EEE decision (suggestion: keep the newest, count dropped records in a status field).
 - The revocation list is persisted; the challenge ring and the replay set are not (a reboot invalidates every outstanding credential).
-- Re-flashing or replacing a door's storage resets `seq` to 1. Such a door must be registered as a **new** `door_devices` row (new `device_id`, the door key provisioned again; under `ce-door-key/v1` it is the same key, because it is derived from the door's bleId, see [OQ-6](../../docs/architecture/ce-open-questions.md)); otherwise its new records would collide with old `(device_id, device_sequence)` pairs and be dropped as duplicates.
+- Re-flashing or replacing a door's storage resets `seq` to 1. Such a door must be registered as a **new** `door_devices` row (new `device_id`, new key provisioning); otherwise its new records would collide with old `(device_id, device_sequence)` pairs and be dropped as duplicates.
 
 ## Time
 
