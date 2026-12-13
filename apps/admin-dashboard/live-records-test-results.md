@@ -14,6 +14,10 @@ Date: 2026-12-06
 
 ## Real backend
 
+- **2026-12-13 manual rehearsal:** the tester reported that a new access event
+  appeared without refreshing Access Records and that the dashboard caught up
+  after disconnecting and reconnecting. The test environment and exact
+  disconnect method were not recorded.
 - A tester reported that live updates connected over the local network and
   connected again after leaving and returning to Access Records.
 - After integrating permissions, the tester reported that a safe test
