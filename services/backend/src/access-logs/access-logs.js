@@ -38,6 +38,18 @@ export const LOG_SELECT = `
   LEFT JOIN doors d ON d.door_id = l.door_id
   LEFT JOIN users u ON u.user_id = l.user_id`;
 
+const LOG_CANDIDATES = `
+  SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
+         e.user_id, e.credential_ref AS credential_ref, e.decision, e.reason_code, e.occurred_at_device,
+         e.received_at_server, e.time_source, e.rssi_dbm AS rssi_dbm, e.offline_review_required, e.reviewed_at,
+         e.reviewed_by_user_id
+  FROM access_events e
+  UNION ALL
+  SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
+         a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
+         'server_clock'::text, a.client_rssi, false, NULL::timestamptz, NULL::uuid
+  FROM access_decisions a`;
+
 // Offline grants need a review (ADR-0003); `flagged` is not stored yet. Issuance rows never need one.
 const reviewStatus = (row) =>
   !row.offline_review_required ? "not_required" : row.reviewed_at ? "approved" : "pending";
@@ -117,9 +129,32 @@ async function listLogs(pool, q) {
   if (q.source) where.push(`l.source = ${p.add(q.source)}`);
   if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
   if (q.minRiskScore != null) where.push(`l.risk_score >= ${p.add(q.minRiskScore)}`);
+  const limit = p.add(q.limit + 1);
+  const select = q.minRiskScore == null
+    ? `WITH candidates AS (${LOG_CANDIDATES}),
+       page AS (
+         SELECT l.* FROM candidates l ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY l.occurred_at_device DESC, l.event_id DESC LIMIT ${limit}
+       )
+       SELECT page.*, ${cursorTime("page.occurred_at_device")} AS cursor_time,
+              (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name,
+              u.display_name AS user_name, COALESCE(er.score, ra.score) AS risk_score
+       FROM page
+       LEFT JOIN doors d ON d.door_id = page.door_id
+       LEFT JOIN users u ON u.user_id = page.user_id
+       LEFT JOIN LATERAL (
+         SELECT score FROM risk_scores rs WHERE rs.event_id = page.event_id
+         ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
+       ) er ON page.source = 'device'
+       LEFT JOIN LATERAL (
+         SELECT score FROM risk_scores rs WHERE rs.decision_id = page.event_id
+         ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
+       ) ra ON page.source = 'issuance'
+       ORDER BY page.occurred_at_device DESC, page.event_id DESC`
+    : `${LOG_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY l.occurred_at_device DESC, l.event_id DESC LIMIT ${limit}`;
   const { rows } = await pool.query(
-    `${LOG_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY l.occurred_at_device DESC, l.event_id DESC LIMIT ${p.add(q.limit + 1)}`,
+    select,
     p.values,
   );
   const page = rows.slice(0, q.limit);

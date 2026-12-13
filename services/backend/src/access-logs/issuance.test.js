@@ -27,10 +27,15 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
   const otherId = randomUUID();
   const doorId = randomUUID();
   const deviceId = randomUUID();
+  const tieDoorId = randomUUID();
+  const tieDeviceId = randomUUID();
+  const tieEventId = "11111111-1111-4111-8111-111111111111";
+  const tieDecisionId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
   const ble = 3_200_000_000 + (Number.parseInt(tag, 16) % 100_000_000);
   const doorEvent = randomUUID();
   const credential = randomUUID();
   const seqs = {};
+  const decisionIds = {};
   const t = (min) => new Date(Date.UTC(2026, 10, 29, 10, min)).toISOString();
 
   const get = (path, token = adminToken) =>
@@ -48,19 +53,23 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
       [adminId, memberId, otherId, `la-${tag}@example.com`, `lm-${tag}@example.com`, `lo-${tag}@example.com`, hash],
     );
     await pool.query("INSERT INTO doors (door_id, display_name, ble_id) VALUES ($1, $2, $3)", [doorId, `Log door ${tag}`, ble]);
+    await pool.query("INSERT INTO doors (door_id, display_name) VALUES ($1, $2)", [tieDoorId, `Tie door ${tag}`]);
     await pool.query(
       `INSERT INTO door_devices (device_id, door_id, device_ref, device_status, policy_version, key_id)
-       VALUES ($1, $2, $3, 'active', 1, 'ce-door-key/v1')`,
-      [deviceId, doorId, `LG-${tag}`],
+       VALUES ($1, $2, $3, 'active', 1, 'ce-door-key/v1'), ($4, $5, $6, 'active', 1, 'ce-door-key/v1')`,
+      [deviceId, doorId, `LG-${tag}`, tieDeviceId, tieDoorId, `LT-${tag}`],
     );
     // Timeline (minutes past 10:00): 1 member denied, 2 member granted (credential), 3 door event of that credential,
     // 4 other user denied, 5 unknown door (no door, no user name needed).
     const decision = (key, userId, door, decisionText, reason, min, cred = null, rssi = null) =>
       pool.query(
         `INSERT INTO access_decisions (decision_id, user_id, door_id, decision, reason_code, credential_id, evaluated_at, client_rssi)
-         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING decision_seq`,
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7) RETURNING decision_seq, decision_id`,
         [userId, door, decisionText, reason, cred, t(min), rssi],
-      ).then((r) => { seqs[key] = Number(r.rows[0].decision_seq); });
+      ).then((r) => {
+        seqs[key] = Number(r.rows[0].decision_seq);
+        decisionIds[key] = r.rows[0].decision_id;
+      });
     await decision("denied", memberId, doorId, "denied", "OUTSIDE_SCHEDULE", 1, null, -70);
     await decision("granted", memberId, doorId, "granted", "OK", 2, credential, -58);
     await pool.query(
@@ -69,8 +78,28 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
        VALUES ($6, $1, $2, 1, $3, $4, 'granted', 'OK', $5, -61, false)`,
       [doorId, deviceId, memberId, credential, t(3), doorEvent],
     );
+    await pool.query(
+       `INSERT INTO risk_scores
+          (risk_score_id, event_id, decision_id, log_id, model_version, score, label, top_factors, scored_at, scored_by_client)
+        VALUES
+          (gen_random_uuid(), NULL, $1, $2, 'old-model', 0.1, 'normal', '[]', $4, 'ce-risk'),
+          (gen_random_uuid(), NULL, $1, $2, 'new-model', 0.9, 'anomalous', '[]', $5, 'ce-risk'),
+          (gen_random_uuid(), $3, NULL, $6, 'event-model', 0.7, 'suspicious', '[]', $7, 'ce-risk')`,
+       [decisionIds.granted, `dec-${seqs.granted}`, doorEvent, t(1), t(4), `evt-${doorEvent}`, t(5)],
+    );
     await decision("other", otherId, doorId, "denied", "NO_PERMISSION", 4);
     await decision("unknownDoor", memberId, null, "denied", "DOOR_UNKNOWN", 5);
+    const { rows: [tieDecision] } = await pool.query(
+       `INSERT INTO access_decisions (decision_id, user_id, door_id, decision, reason_code, evaluated_at)
+        VALUES ($1, NULL, NULL, 'denied', 'DOOR_UNKNOWN', $2) RETURNING decision_seq`,
+       [tieDecisionId, t(10)],
+    );
+    seqs.tie = Number(tieDecision.decision_seq);
+    await pool.query(
+       `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, decision, reason_code, occurred_at_device, time_source)
+        VALUES ($1, $2, $3, 1, 'denied', 'DOOR_UNKNOWN', $4, 'device_uptime')`,
+       [tieEventId, tieDoorId, tieDeviceId, t(10)],
+    );
 
     const { authService, handleAuthRoute } = createAuth({
       store: createPgAuthStore(pool), keys: createJwtKeys([generateTestKey("logs")]),
@@ -97,10 +126,10 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
   after(async () => {
     if (!pool) return;
     const users = [adminId, memberId, otherId];
-    await pool.query("DELETE FROM access_decisions WHERE user_id = ANY($1)", [users]);
-    await pool.query("DELETE FROM access_events WHERE door_id = $1", [doorId]);
-    await pool.query("DELETE FROM door_devices WHERE door_id = $1", [doorId]);
-    await pool.query("DELETE FROM doors WHERE door_id = $1", [doorId]);
+    await pool.query("DELETE FROM access_decisions WHERE user_id = ANY($1) OR decision_id = $2", [users, tieDecisionId]);
+    await pool.query("DELETE FROM access_events WHERE door_id = ANY($1)", [[doorId, tieDoorId]]);
+    await pool.query("DELETE FROM door_devices WHERE door_id = ANY($1)", [[doorId, tieDoorId]]);
+    await pool.query("DELETE FROM doors WHERE door_id = ANY($1)", [[doorId, tieDoorId]]);
     await pool.query("DELETE FROM refresh_tokens WHERE user_id = ANY($1)", [users]);
     await pool.query("DELETE FROM users WHERE user_id = ANY($1)", [users]);
     server?.close();
@@ -115,8 +144,9 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
     assert.deepEqual(granted, {
       id: `dec-${seqs.granted}`, occurredAt: t(2), receivedAt: granted.receivedAt, timeSource: "server_clock", userId: memberId, userName: "Log Member",
       doorId, doorName: `Log door ${tag}`, credentialId: credential.replaceAll("-", ""), decision: "GRANTED", reasonCode: "OK",
-      source: "issuance", offlineGrant: false, reviewStatus: "not_required", reviewedBy: null, rssi: -58, riskScore: null,
+      source: "issuance", offlineGrant: false, reviewStatus: "not_required", reviewedBy: null, rssi: -58, riskScore: 0.9,
     });
+    assert.equal(res.body.data[1].riskScore, 0.7);
     assert.ok(!("seq" in granted), "seq is for door events only");
     // The same credential links the decision and the door event.
     assert.equal(res.body.data[1].credentialId, granted.credentialId);
@@ -131,7 +161,7 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
     assert.deepEqual(ids((await get(`${q}&decision=GRANTED`)).body), [`evt-${doorEvent}`, `dec-${seqs.granted}`]);
     assert.deepEqual(ids((await get(`${q}&from=${t(2)}&to=${t(4)}`)).body), [`evt-${doorEvent}`, `dec-${seqs.granted}`]);
     assert.deepEqual(ids((await get(`${q}&reviewStatus=pending`)).body), []);
-    assert.deepEqual(ids((await get(`${q}&minRiskScore=0`)).body), [], "decisions have no risk score");
+    assert.deepEqual(ids((await get(`${q}&minRiskScore=0.8`)).body), [`dec-${seqs.granted}`]);
     const seen = [];
     let cursor = null;
     do {
@@ -140,6 +170,16 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
       cursor = page.page.nextCursor;
     } while (cursor);
     assert.deepEqual(seen, [`dec-${seqs.other}`, `evt-${doorEvent}`, `dec-${seqs.granted}`, `dec-${seqs.denied}`]);
+  });
+
+  test("keyset pagination uses the UUID tie-breaker across log sources", async () => {
+    const query = `/api/v1/access-logs?from=${t(10)}&to=${t(11)}&limit=1`;
+    const first = (await get(query)).body;
+    assert.deepEqual(ids(first), [`dec-${seqs.tie}`]);
+    assert.ok(first.page.nextCursor);
+    const second = (await get(`${query}&cursor=${first.page.nextCursor}`)).body;
+    assert.deepEqual(ids(second), [`evt-${tieEventId}`]);
+    assert.equal(second.page.nextCursor, null);
   });
 
   test("get one decision by dec-<n>; unknown ones give 404", async () => {
