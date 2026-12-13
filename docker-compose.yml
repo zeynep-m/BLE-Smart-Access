@@ -21,6 +21,7 @@ services:
       - ./services/backend/migrations/0010_access_decisions.sql:/docker-entrypoint-initdb.d/10-access-decisions.sql:ro
       - ./services/backend/migrations/0011_access_decision_notify.sql:/docker-entrypoint-initdb.d/11-access-decision-notify.sql:ro
       - ./services/backend/migrations/0012_risk_scores_decisions.sql:/docker-entrypoint-initdb.d/12-risk-scores-decisions.sql:ro
+      - ./services/backend/migrations/0013_access_log_ordering.sql:/docker-entrypoint-initdb.d/13-access-log-ordering.sql:ro
       - ./database/seed.sql:/docker-entrypoint-initdb.d/90-seed.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]

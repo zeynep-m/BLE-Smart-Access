@@ -25,25 +25,25 @@ The health endpoint is available at `http://localhost:3000/health`.
 
 ## Access-log query measurement
 
-An isolated PostgreSQL 18 instance was populated with 100,000 synthetic door
-events and 100,000 synthetic credential decisions across 100 synthetic users and
-20 doors. No risk scores were populated. After `ANALYZE`, one
-`EXPLAIN (ANALYZE, BUFFERS)` of the existing first-page query (51 rows) took
-2,972 ms without a filter and 55 ms filtered to one user. The unfiltered plan
-visited all 200,000 records and performed a risk-score lookup for each.
-Adding candidate time-and-ID ordering indexes in the disposable database did not
-change that plan; a second run took 2,898 ms and 48 ms respectively. These are
-single local database executions, not API latency or a stress test. The
-synthetic data, empty risk-score table and environment limit their
-representativeness; further query and workload testing is needed before
-choosing an optimization.
+On an isolated PostgreSQL 18 instance, 100,000 synthetic door events and
+100,000 synthetic credential decisions were generated across 100 users and 20
+doors, with no risk scores. With the new ordering indexes present, the original
+first-page query (51 rows, including the next-page sentinel) took 45,027 ms
+unfiltered and 609 ms filtered to one user in `EXPLAIN (ANALYZE, BUFFERS)`.
+The page-first query was measured five times after `ANALYZE`: the unfiltered
+median was 31.0 ms (25.7–33.7 ms); the user-filtered median was 36.1 ms
+(32.1–53.1 ms). The unfiltered plan uses a `Merge Append` of the event and
+decision ordering indexes, fetches the page before risk-score and display-name
+lookups, and read 114 shared buffers; the original query hit 203,837.
 
-On a regenerated fixture with the candidate indexes, a simplified page-first
-prototype took 6 ms and used a merge of the two time indexes before looking up
-risk scores. It did not return the full API shape or support the existing
-filters, so this is not a comparable implementation or a verified improvement.
-Any production rewrite needs equivalence tests for filters, risk scores and
-cursor pagination, plus measurements on representative data.
+These are local synthetic database execution times, not API latency, a stress
+test, or a production target. A previous one-off measurement recorded 2,972 ms
+and 55 ms for the original query; that result was not reproduced in this
+separately seeded scratch instance, so compare only the matched before/after
+measurements above. The `minRiskScore` filter retains the original score-first
+query to preserve its latest-score semantics and is not included in these
+timings. PostgreSQL-backed tests cover the API shape, filters, latest scores,
+and keyset cursor ordering across tied timestamps.
 
 ## Local database
 
