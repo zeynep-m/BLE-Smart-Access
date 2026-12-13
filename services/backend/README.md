@@ -40,10 +40,22 @@ These are local synthetic database execution times, not API latency, a stress
 test, or a production target. A previous one-off measurement recorded 2,972 ms
 and 55 ms for the original query; that result was not reproduced in this
 separately seeded scratch instance, so compare only the matched before/after
-measurements above. The `minRiskScore` filter retains the original score-first
-query to preserve its latest-score semantics and is not included in these
-timings. PostgreSQL-backed tests cover the API shape, filters, latest scores,
-and keyset cursor ordering across tied timestamps.
+measurements above.
+
+A separate `minRiskScore=0.8` query-only measurement used 100,000 events,
+100,000 decisions and 220,000 scores (one score per log, with 10% of logs
+rescored). Over three runs, the original score-first query had a median of
+1,658.8 ms; the source-ordered query, which checks each row's latest score and
+stops each source after enough matches, had a median of 1.8 ms. In this dataset,
+the new plan used both access-log ordering indexes and needed only 57 latest
+score lookups to produce the first 51 qualifying rows. This is a query-plan
+comparison for this threshold and score distribution, not an API latency or a
+general performance guarantee; sparse matches or a higher threshold can
+require scanning more rows.
+
+PostgreSQL-backed tests cover the API shape, filters, latest scores (including
+an older high score followed by a newer low score), and keyset cursor ordering
+across tied timestamps.
 
 ## Local database
 
