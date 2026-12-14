@@ -31,9 +31,12 @@ function bluetoothMessage(state: State): { title: string; detail: string } {
 // SW-T42 bench measurement: one line a tester can photograph or copy into the latency table.
 export function timingText(m: UnlockMeasurement): string {
   const ms = (value: number | null) => (value === null ? "n/a" : `${value} ms`);
-  return `Timing: unlock ${ms(m.totalMs)} (key ${ms(m.credentialMs)}` +
-    `${m.credentialAttempts > 1 ? `, ${m.credentialAttempts} tries` : ""}, door ${ms(m.resultMs)})` +
-    `, connect ${ms(m.connectMs)}.`;
+  // End to end = connect + unlock: from pressing Connect on a discovered door to the door's unlock signal,
+  // without the time the tester takes between the two presses.
+  const endToEnd = m.connectMs === null ? null : m.connectMs + m.totalMs;
+  return `Timing: end-to-end ${ms(endToEnd)} = connect ${ms(m.connectMs)} + unlock ${ms(m.totalMs)}` +
+    ` (key ${ms(m.credentialMs)}${m.credentialAttempts > 1 ? `, ${m.credentialAttempts} tries` : ""}` +
+    `, door ${ms(m.resultMs)}).`;
 }
 
 function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {
