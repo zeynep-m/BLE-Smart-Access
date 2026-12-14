@@ -197,6 +197,8 @@ test("shows the unlock timing line under the outcome", () => {
     "Timing: end-to-end 1540 ms = connect 900 ms + unlock 640 ms (key 120 ms, door 370 ms).");
   assert.equal(screen.exports.timingText({ ...measurement, credentialAttempts: 2, resultMs: null, connectMs: null }),
     "Timing: end-to-end n/a = connect n/a + unlock 640 ms (key 120 ms, 2 tries, door n/a).");
+  assert.equal(screen.exports.timingText({ ...measurement, mtu: 256 }),
+    "Timing: end-to-end 1540 ms = connect 900 ms + unlock 640 ms (key 120 ms, door 370 ms, MTU 256).");
   screen.setOutcome({ kind: "granted", message: "Reported", measurement });
   const text = JSON.stringify(screen.render());
   assert.ok(text.includes("Timing: end-to-end 1540 ms"));

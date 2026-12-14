@@ -36,7 +36,7 @@ export function timingText(m: UnlockMeasurement): string {
   const endToEnd = m.connectMs === null ? null : m.connectMs + m.totalMs;
   return `Timing: end-to-end ${ms(endToEnd)} = connect ${ms(m.connectMs)} + unlock ${ms(m.totalMs)}` +
     ` (key ${ms(m.credentialMs)}${m.credentialAttempts > 1 ? `, ${m.credentialAttempts} tries` : ""}` +
-    `, door ${ms(m.resultMs)}).`;
+    `, door ${ms(m.resultMs)}${m.mtu == null ? "" : `, MTU ${m.mtu}`}).`;
 }
 
 function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {

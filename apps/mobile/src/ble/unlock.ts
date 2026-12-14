@@ -17,6 +17,8 @@ export type UnlockTiming = {
   credentialMs: number | null;
   credentialAttempts: number;
   resultMs: number | null;
+  // MTU the phone reported for this connection (OQ-7). Set by the BLE adapter; absent in other callers.
+  mtu?: number | null;
 };
 
 type Status = { state: "ready" | "busy" | "error"; device_ref: number; door_ble_id: number };

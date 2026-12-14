@@ -120,7 +120,7 @@ were not confirmed.
 ### Measuring unlock latency (SW-T42)
 
 After each bench unlock the result card shows one line such as
-`Timing: end-to-end 1540 ms = connect 900 ms + unlock 640 ms (key 120 ms, door 370 ms).`
+`Timing: end-to-end 1540 ms = connect 900 ms + unlock 640 ms (key 120 ms, door 370 ms, MTU 256).`
 and the app logs the same numbers as `[SW-T42] unlock timing {...}`. The fields are:
 
 - `connect`: from pressing Connect until the door is connected and its status
@@ -130,7 +130,9 @@ and the app logs the same numbers as `[SW-T42] unlock timing {...}`. The fields 
   of tries when SW-T40 retried it;
 - `door`: from starting the BLE write until the door's `unlock_result`. The
   firmware sends `granted` only after it has switched the relay on, so for a
-  granted result this ends at the hardware unlock signal.
+  granted result this ends at the hardware unlock signal;
+- `MTU`: the MTU iOS reported for this connection, read before the request is
+  sent (OQ-7). It is missing if the unlock stopped before that check.
 
 The project target is under 2 s from BLE discovery to the unlock signal.
 Report `end-to-end` (connect + unlock) against it: it starts when Connect is
