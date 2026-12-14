@@ -1,7 +1,7 @@
 // SW-T43 API stress test. Node 18+ (built-in fetch), no npm packages needed.
 //
 // Usage (PowerShell, backend + CE + DB running):
-//   node scripts/stress-test.mjs   (from services/backend)
+//   node scripts/stress.mjs   (from services/backend)
 // Optional settings (environment variables):
 //   $env:ADMIN_PASSWORD="<the password you set with src/auth/set-password.js>"   (required)
 //   $env:API_BASE="http://localhost:3000"   $env:ADMIN_EMAIL="user001@example.test"
