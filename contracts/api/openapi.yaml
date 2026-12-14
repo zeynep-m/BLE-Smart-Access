@@ -1099,7 +1099,10 @@ paths:
     post:
       tags: [Logs]
       summary: Review an entry that was approved offline (admin)
-      description: The hybrid policy (AD-T1) requires every offline-approved access to be reviewed.
+      description: |
+        The hybrid policy (AD-T1) requires every offline-approved access to be reviewed. Admin only (dashboard
+        token). Each entry is reviewed once; the result shows as `reviewStatus` (`approved` or `flagged`) and
+        `reviewedBy`. The note is stored with the review (and in the admin audit log) but not returned.
       parameters:
         - $ref: '#/components/parameters/LogId'
       requestBody:
@@ -1120,11 +1123,12 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AccessLog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: Entry does not require review (not an offline grant) or was already reviewed
+          description: Entry does not require review (not an offline grant, or a `dec-<n>` decision) or was already reviewed
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
