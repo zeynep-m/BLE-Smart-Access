@@ -87,6 +87,14 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
           (gen_random_uuid(), $3, NULL, $6, 'event-model', 0.7, 'suspicious', '[]', $7, 'ce-risk')`,
        [decisionIds.granted, `dec-${seqs.granted}`, doorEvent, t(1), t(4), `evt-${doorEvent}`, t(5)],
     );
+    await pool.query(
+      `INSERT INTO risk_scores
+          (risk_score_id, decision_id, log_id, model_version, score, label, top_factors, scored_at, scored_by_client)
+        VALUES
+          (gen_random_uuid(), $1, $2, 'older-high-model', 0.95, 'anomalous', '[]', $3, 'ce-risk'),
+          (gen_random_uuid(), $1, $2, 'latest-low-model', 0.7, 'suspicious', '[]', $4, 'ce-risk')`,
+      [decisionIds.denied, `dec-${seqs.denied}`, t(1), t(2)],
+    );
     await decision("other", otherId, doorId, "denied", "NO_PERMISSION", 4);
     await decision("unknownDoor", memberId, null, "denied", "DOOR_UNKNOWN", 5);
     const { rows: [tieDecision] } = await pool.query(
@@ -99,6 +107,12 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
        `INSERT INTO access_events (event_id, door_id, device_id, device_sequence, decision, reason_code, occurred_at_device, time_source)
         VALUES ($1, $2, $3, 1, 'denied', 'DOOR_UNKNOWN', $4, 'device_uptime')`,
        [tieEventId, tieDoorId, tieDeviceId, t(10)],
+    );
+    await pool.query(
+      `INSERT INTO risk_scores
+         (risk_score_id, event_id, log_id, model_version, score, label, top_factors, scored_at, scored_by_client)
+       VALUES (gen_random_uuid(), $1, $2, 'tie-event-model', 0.85, 'anomalous', '[]', $3, 'ce-risk')`,
+      [tieEventId, `evt-${tieEventId}`, t(9)],
     );
 
     const { authService, handleAuthRoute } = createAuth({
@@ -162,6 +176,17 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
     assert.deepEqual(ids((await get(`${q}&from=${t(2)}&to=${t(4)}`)).body), [`evt-${doorEvent}`, `dec-${seqs.granted}`]);
     assert.deepEqual(ids((await get(`${q}&reviewStatus=pending`)).body), []);
     assert.deepEqual(ids((await get(`${q}&minRiskScore=0.8`)).body), [`dec-${seqs.granted}`]);
+    // Scoped to this suite's doors / time window: other test files write to the same database in parallel.
+    assert.deepEqual(ids((await get(`/api/v1/access-logs?doorId=${tieDoorId}&source=device&minRiskScore=0.8`)).body), [`evt-${tieEventId}`]);
+    assert.deepEqual(ids((await get(`${q}&source=issuance&minRiskScore=0.8`)).body), [`dec-${seqs.granted}`]);
+    const riskSeen = [];
+    let riskCursor = null;
+    do {
+      const page = (await get(`/api/v1/access-logs?from=${t(0)}&to=${t(11)}&minRiskScore=0.8&limit=1${riskCursor ? `&cursor=${riskCursor}` : ""}`)).body;
+      riskSeen.push(...ids(page));
+      riskCursor = page.page.nextCursor;
+    } while (riskCursor);
+    assert.deepEqual(riskSeen, [`evt-${tieEventId}`, `dec-${seqs.granted}`]);
     const seen = [];
     let cursor = null;
     do {

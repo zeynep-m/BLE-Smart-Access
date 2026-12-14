@@ -118,20 +118,22 @@ async function listLogs(pool, q) {
   if (q.reviewStatus === "flagged") return empty; // not stored yet
   const p = params();
   const where = [];
-  if (q.cursor) {
-    where.push(`(l.occurred_at_device, l.event_id) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
+  if (q.minRiskScore == null) {
+    if (q.cursor) {
+      where.push(`(l.occurred_at_device, l.event_id) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
+    }
+    if (q.from) where.push(`l.occurred_at_device >= ${p.add(q.from)}`);
+    if (q.to) where.push(`l.occurred_at_device < ${p.add(q.to)}`);
+    if (q.userId) where.push(`l.user_id = ${p.add(q.userId)}`);
+    if (q.doorId) where.push(`l.door_id = ${p.add(q.doorId)}`);
+    if (q.decision) where.push(`l.decision = ${p.add(q.decision.toLowerCase())}`);
+    if (q.source) where.push(`l.source = ${p.add(q.source)}`);
+    if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
   }
-  if (q.from) where.push(`l.occurred_at_device >= ${p.add(q.from)}`);
-  if (q.to) where.push(`l.occurred_at_device < ${p.add(q.to)}`);
-  if (q.userId) where.push(`l.user_id = ${p.add(q.userId)}`);
-  if (q.doorId) where.push(`l.door_id = ${p.add(q.doorId)}`);
-  if (q.decision) where.push(`l.decision = ${p.add(q.decision.toLowerCase())}`);
-  if (q.source) where.push(`l.source = ${p.add(q.source)}`);
-  if (q.reviewStatus) where.push(REVIEW_SQL[q.reviewStatus]);
-  if (q.minRiskScore != null) where.push(`l.risk_score >= ${p.add(q.minRiskScore)}`);
-  const limit = p.add(q.limit + 1);
-  const select = q.minRiskScore == null
-    ? `WITH candidates AS (${LOG_CANDIDATES}),
+  let select;
+  if (q.minRiskScore == null) {
+    const limit = p.add(q.limit + 1);
+    select = `WITH candidates AS (${LOG_CANDIDATES}),
        page AS (
          SELECT l.* FROM candidates l ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
          ORDER BY l.occurred_at_device DESC, l.event_id DESC LIMIT ${limit}
@@ -150,9 +152,72 @@ async function listLogs(pool, q) {
          SELECT score FROM risk_scores rs WHERE rs.decision_id = page.event_id
          ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
        ) ra ON page.source = 'issuance'
-       ORDER BY page.occurred_at_device DESC, page.event_id DESC`
-    : `${LOG_SELECT} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY l.occurred_at_device DESC, l.event_id DESC LIMIT ${limit}`;
+       ORDER BY page.occurred_at_device DESC, page.event_id DESC`;
+  } else {
+    const sourceWhere = (source, alias, timeColumn, idColumn) => {
+      if (q.source && q.source !== source) return "WHERE false";
+      if (source === "issuance" && ["pending", "approved"].includes(q.reviewStatus)) return "WHERE false";
+      const filters = [];
+      if (q.cursor) {
+        filters.push(`(${timeColumn}, ${idColumn}) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
+      }
+      if (q.from) filters.push(`${timeColumn} >= ${p.add(q.from)}`);
+      if (q.to) filters.push(`${timeColumn} < ${p.add(q.to)}`);
+      if (q.userId) filters.push(`${alias}.user_id = ${p.add(q.userId)}`);
+      if (q.doorId) filters.push(`${alias}.door_id = ${p.add(q.doorId)}`);
+      if (q.decision) filters.push(`${alias}.decision = ${p.add(q.decision.toLowerCase())}`);
+      if (q.reviewStatus === "not_required" && source === "device") {
+        filters.push(REVIEW_SQL.not_required.replaceAll("l.", `${alias}.`));
+      } else if (q.reviewStatus && source === "device") {
+        filters.push(REVIEW_SQL[q.reviewStatus].replaceAll("l.", `${alias}.`));
+      }
+      return filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+    };
+    const deviceWhere = sourceWhere("device", "e", "e.occurred_at_device", "e.event_id");
+    const issuanceWhere = sourceWhere("issuance", "a", "a.evaluated_at", "a.decision_id");
+    const minRiskScore = p.add(q.minRiskScore);
+    const limit = p.add(q.limit + 1);
+    select = `WITH device_page AS MATERIALIZED (
+         SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
+                e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
+                e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id,
+                latest.score AS risk_score
+         FROM access_events e
+         JOIN LATERAL (
+           SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id
+           ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
+         ) latest ON latest.score >= ${minRiskScore}::numeric
+         ${deviceWhere}
+         ORDER BY e.occurred_at_device DESC, e.event_id DESC LIMIT ${limit}
+       ),
+       issuance_page AS MATERIALIZED (
+         SELECT 'issuance'::text AS source, a.decision_id AS event_id, a.decision_seq, a.door_id, NULL::bigint AS device_sequence,
+                a.user_id, a.credential_id AS credential_ref, a.decision, a.reason_code, a.evaluated_at AS occurred_at_device,
+                a.created_at AS received_at_server, 'server_clock'::text AS time_source, a.client_rssi AS rssi_dbm,
+                false AS offline_review_required, NULL::timestamptz AS reviewed_at, NULL::uuid AS reviewed_by_user_id,
+                latest.score AS risk_score
+         FROM access_decisions a
+         JOIN LATERAL (
+           SELECT score FROM risk_scores rs WHERE rs.decision_id = a.decision_id
+           ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
+         ) latest ON latest.score >= ${minRiskScore}::numeric
+         ${issuanceWhere}
+         ORDER BY a.evaluated_at DESC, a.decision_id DESC LIMIT ${limit}
+       ),
+       page AS (
+         SELECT * FROM device_page
+         UNION ALL
+         SELECT * FROM issuance_page
+         ORDER BY occurred_at_device DESC, event_id DESC LIMIT ${limit}
+       )
+       SELECT page.*, ${cursorTime("page.occurred_at_device")} AS cursor_time,
+              (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name,
+              u.display_name AS user_name
+       FROM page
+       LEFT JOIN doors d ON d.door_id = page.door_id
+       LEFT JOIN users u ON u.user_id = page.user_id
+       ORDER BY page.occurred_at_device DESC, page.event_id DESC`;
+  }
   const { rows } = await pool.query(
     select,
     p.values,
