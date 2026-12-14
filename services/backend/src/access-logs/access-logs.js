@@ -13,24 +13,30 @@ import { cursorTime, decisionSeqOf, encodeCursor, isUuid, readQuery, rejectUnkno
 
 const DOOR_LOG_ID = /^evt-([0-9a-f-]{36})$/;
 
-// One row shape for both sources, alias `l`. `event_id` is the row's UUID (event_id or decision_id),
-// so keyset cursors and the live stream work the same for both.
+// One row shape for both sources: every query below selects these column lists (alias `e` for access_events,
+// `a` for access_decisions), so a new column is added in one place for all paths (review of PR #107).
+// `event_id` is the row's UUID (event_id or decision_id), so keyset cursors and the live stream work the same for both.
+const DEVICE_COLUMNS = `'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
+  e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
+  e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id, e.review_result`;
+const ISSUANCE_COLUMNS = `'issuance'::text AS source, a.decision_id AS event_id, a.decision_seq, a.door_id,
+  NULL::bigint AS device_sequence, a.user_id, a.credential_id AS credential_ref, a.decision, a.reason_code,
+  a.evaluated_at AS occurred_at_device, a.created_at AS received_at_server, 'server_clock'::text AS time_source,
+  a.client_rssi AS rssi_dbm, false AS offline_review_required, NULL::timestamptz AS reviewed_at,
+  NULL::uuid AS reviewed_by_user_id, NULL::text AS review_result`;
+
+// Alias `l`.
 export const LOG_SELECT = `
   SELECT l.*, ${cursorTime("l.occurred_at_device")} AS cursor_time,
          (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
   FROM (
-    SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
-           e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
-           e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id, e.review_result,
-           r.score AS risk_score
+    SELECT ${DEVICE_COLUMNS}, r.score AS risk_score
     FROM access_events e
     LEFT JOIN LATERAL (
       SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
     ) r ON true
     UNION ALL
-    SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
-           a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
-           'server_clock'::text, a.client_rssi, false, NULL::timestamptz, NULL::uuid, NULL::text, ra.score
+    SELECT ${ISSUANCE_COLUMNS}, ra.score AS risk_score
     FROM access_decisions a
     LEFT JOIN LATERAL (
       SELECT score FROM risk_scores rs WHERE rs.decision_id = a.decision_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
@@ -40,16 +46,9 @@ export const LOG_SELECT = `
   LEFT JOIN users u ON u.user_id = l.user_id`;
 
 const LOG_CANDIDATES = `
-  SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
-         e.user_id, e.credential_ref AS credential_ref, e.decision, e.reason_code, e.occurred_at_device,
-         e.received_at_server, e.time_source, e.rssi_dbm AS rssi_dbm, e.offline_review_required, e.reviewed_at,
-         e.reviewed_by_user_id, e.review_result
-  FROM access_events e
+  SELECT ${DEVICE_COLUMNS} FROM access_events e
   UNION ALL
-  SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
-         a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
-         'server_clock'::text, a.client_rssi, false, NULL::timestamptz, NULL::uuid, NULL::text
-  FROM access_decisions a`;
+  SELECT ${ISSUANCE_COLUMNS} FROM access_decisions a`;
 
 // Offline grants need a review (ADR-0003); the admin approves or flags them (POST /access-logs/{logId}/review,
 // migration 0014). Issuance rows never need one.
@@ -168,9 +167,7 @@ async function listLogs(pool, q) {
       if (q.userId) filters.push(`${alias}.user_id = ${p.add(q.userId)}`);
       if (q.doorId) filters.push(`${alias}.door_id = ${p.add(q.doorId)}`);
       if (q.decision) filters.push(`${alias}.decision = ${p.add(q.decision.toLowerCase())}`);
-      if (q.reviewStatus === "not_required" && source === "device") {
-        filters.push(REVIEW_SQL.not_required.replaceAll("l.", `${alias}.`));
-      } else if (q.reviewStatus && source === "device") {
+      if (q.reviewStatus && source === "device") {
         filters.push(REVIEW_SQL[q.reviewStatus].replaceAll("l.", `${alias}.`));
       }
       return filters.length ? `WHERE ${filters.join(" AND ")}` : "";
@@ -180,10 +177,7 @@ async function listLogs(pool, q) {
     const minRiskScore = p.add(q.minRiskScore);
     const limit = p.add(q.limit + 1);
     select = `WITH device_page AS MATERIALIZED (
-         SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
-                e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
-                e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id,
-                e.review_result, latest.score AS risk_score
+         SELECT ${DEVICE_COLUMNS}, latest.score AS risk_score
          FROM access_events e
          JOIN LATERAL (
            SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id
@@ -193,12 +187,7 @@ async function listLogs(pool, q) {
          ORDER BY e.occurred_at_device DESC, e.event_id DESC LIMIT ${limit}
        ),
        issuance_page AS MATERIALIZED (
-         SELECT 'issuance'::text AS source, a.decision_id AS event_id, a.decision_seq, a.door_id, NULL::bigint AS device_sequence,
-                a.user_id, a.credential_id AS credential_ref, a.decision, a.reason_code, a.evaluated_at AS occurred_at_device,
-                a.created_at AS received_at_server, 'server_clock'::text AS time_source, a.client_rssi AS rssi_dbm,
-                false AS offline_review_required, NULL::timestamptz AS reviewed_at, NULL::uuid AS reviewed_by_user_id,
-                NULL::text AS review_result,
-                latest.score AS risk_score
+         SELECT ${ISSUANCE_COLUMNS}, latest.score AS risk_score
          FROM access_decisions a
          JOIN LATERAL (
            SELECT score FROM risk_scores rs WHERE rs.decision_id = a.decision_id
