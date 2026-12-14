@@ -108,6 +108,14 @@ disconnected successfully. One subsequent authorized unlock reported
 solenoid remained disconnected. The firmware version and MTU for this repeat
 were not confirmed.
 
+On the same day the team ran several more unlocks from this app on an iPhone 13,
+with the 12 V solenoid both connected and disconnected; with it connected, a
+granted unlock retracted the bolt for 3 s. The door log of one granted run shows
+a negotiated MTU of 256, a 243-byte request received complete, and the `granted`
+notification sent about 30 ms after the request arrived (door-side only). The
+number of runs, the firmware commit and the phone-side latency were not recorded.
+Details and the log excerpt: [bench-unlock-test-results.md](bench-unlock-test-results.md).
+
 Access History loads the signed-in user's records from `/me/access-logs`.
 Credential decisions and door events are labeled separately; a credential grant
 does not confirm that a door opened. Records are paginated, and the result filter
