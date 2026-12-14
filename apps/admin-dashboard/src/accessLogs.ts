@@ -19,8 +19,13 @@ export type LogQuery = {
   doorId: string;
   date: string;
   decision: "" | AccessLog["decision"];
+  reviewStatus?: "" | "pending" | "approved" | "flagged";
   cursor: string | null;
 };
+
+// Offline review (ADR-0003): offline-approved door events need an admin to approve or flag them.
+export type ReviewResult = "approved" | "flagged";
+export const REVIEW_NOTE_MAX = 500;
 
 export class AccessLogError extends Error {
   constructor(message: string, readonly status?: number) {
@@ -72,6 +77,7 @@ export async function listAccessLogs(token: string, query: LogQuery, signal?: Ab
   if (query.userId) params.set("userId", query.userId);
   if (query.doorId) params.set("doorId", query.doorId);
   if (query.decision) params.set("decision", query.decision);
+  if (query.reviewStatus) params.set("reviewStatus", query.reviewStatus);
   if (query.cursor) params.set("cursor", query.cursor);
   if (query.date) {
     const start = new Date(`${query.date}T00:00:00`);
@@ -109,6 +115,36 @@ export async function listAccessLogs(token: string, query: LogQuery, signal?: Ab
     throw new AccessLogError("The server returned an invalid access record list.");
   }
   return { logs: data.data.map(parseLog), nextCursor: data.page.nextCursor };
+}
+
+export async function reviewAccessLog(token: string, id: string, reviewStatus: ReviewResult, note = ""): Promise<AccessLog> {
+  const trimmed = note.trim();
+  if (trimmed.length > REVIEW_NOTE_MAX) throw new AccessLogError(`The note can be at most ${REVIEW_NOTE_MAX} characters.`, 400);
+  const unknownOutcome = "Could not confirm the review. It may have been saved; refresh before trying again.";
+  let response: Response;
+  try {
+    response = await fetch(`/api/v1/access-logs/${encodeURIComponent(id)}/review`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify(trimmed ? { reviewStatus, note: trimmed } : { reviewStatus }),
+    });
+  } catch {
+    throw new AccessLogError(unknownOutcome);
+  }
+  if (!response.ok) {
+    if (response.status === 401) throw new AccessLogError("Your session is no longer valid. Sign in again.", 401);
+    if (response.status === 403) throw new AccessLogError("You no longer have permission to review access records.", 403);
+    if (response.status === 404) throw new AccessLogError("The access record no longer exists. Refresh the list.", 404);
+    if (response.status === 409) throw new AccessLogError("This record does not need a review or was already reviewed. Refresh the list.", 409);
+    if (response.status === 400) throw new AccessLogError("The server rejected the review. Check the note and try again.", 400);
+    throw new AccessLogError(unknownOutcome, response.status);
+  }
+  try {
+    return parseLog(await response.json());
+  } catch {
+    throw new AccessLogError(unknownOutcome);
+  }
 }
 
 type MonitorCallbacks = {

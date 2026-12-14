@@ -164,6 +164,10 @@ td .department { color: #9CA3AF; font-size: 12px; margin-top: 3px; }
 .record-detail dt { color: #9CA3AF; font-size: 12px; }
 .record-detail dd { margin: 0; font-size: 13px; }
 .read-only-note { color: #9CA3AF; font-size: 12px; line-height: 1.5; }
+.record-review { border-top: 1px solid #2A2438; padding-top: 12px; margin-bottom: 12px; }
+.record-review label { display: grid; gap: 6px; color: #9CA3AF; font-size: 12px; }
+.record-review textarea { width: 100%; resize: vertical; border: 1px solid #2A2438; border-radius: 9px; background: #0E0B16; color: #E5E7EB; padding: 10px; }
+.record-review-actions { display: flex; gap: 8px; margin-top: 10px; }
 .empty-state button { min-height: 40px; margin-top: 8px; border: 1px solid #2A2438; border-radius: 9px; background: #181423; color: #A78BFA; }
 .table-footer { display: flex; justify-content: space-between; color: #9CA3AF; font-size: 12px; padding: 12px 4px; }
 .modal-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(14, 11, 22, .78); }
