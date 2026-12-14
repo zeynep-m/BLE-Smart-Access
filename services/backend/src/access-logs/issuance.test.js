@@ -176,12 +176,13 @@ describe("credential decisions in the access logs (PostgreSQL)", { skip: !url &&
     assert.deepEqual(ids((await get(`${q}&from=${t(2)}&to=${t(4)}`)).body), [`evt-${doorEvent}`, `dec-${seqs.granted}`]);
     assert.deepEqual(ids((await get(`${q}&reviewStatus=pending`)).body), []);
     assert.deepEqual(ids((await get(`${q}&minRiskScore=0.8`)).body), [`dec-${seqs.granted}`]);
-    assert.deepEqual(ids((await get("/api/v1/access-logs?source=device&minRiskScore=0.8")).body), [`evt-${tieEventId}`]);
-    assert.deepEqual(ids((await get("/api/v1/access-logs?source=issuance&minRiskScore=0.8")).body), [`dec-${seqs.granted}`]);
+    // Scoped to this suite's doors / time window: other test files write to the same database in parallel.
+    assert.deepEqual(ids((await get(`/api/v1/access-logs?doorId=${tieDoorId}&source=device&minRiskScore=0.8`)).body), [`evt-${tieEventId}`]);
+    assert.deepEqual(ids((await get(`${q}&source=issuance&minRiskScore=0.8`)).body), [`dec-${seqs.granted}`]);
     const riskSeen = [];
     let riskCursor = null;
     do {
-      const page = (await get(`/api/v1/access-logs?minRiskScore=0.8&limit=1${riskCursor ? `&cursor=${riskCursor}` : ""}`)).body;
+      const page = (await get(`/api/v1/access-logs?from=${t(0)}&to=${t(11)}&minRiskScore=0.8&limit=1${riskCursor ? `&cursor=${riskCursor}` : ""}`)).body;
       riskSeen.push(...ids(page));
       riskCursor = page.page.nextCursor;
     } while (riskCursor);
