@@ -135,14 +135,20 @@ test("unlock adapter waits for notification readiness and sends a request only w
     assert.equal(body.deviceChallenge, "test-challenge");
     return Response.json({ decision: "GRANTED", reasonCode: "OK", credential: { blob: "A".repeat(107) } }, { status: 201 });
   };
-  assert.equal((await unlockConnectedDoor(manager, device, 42, post, new AbortController().signal)).kind, "granted");
+  const timings = [];
+  assert.equal((await unlockConnectedDoor(manager, device, 42, post, new AbortController().signal, undefined,
+    (timing) => timings.push(timing))).kind, "granted");
   assert.equal(issued, 1);
+  assert.equal(timings.length, 1);
+  assert.equal(timings[0].mtu, 200);
   assert.equal(request.door_ble_id, 42);
   assert.equal(removed, 1);
   assert.ok(polls >= 2);
 
   const smallMtu = { devices: async () => [{ mtu: 23 }] };
-  assert.equal((await unlockConnectedDoor(smallMtu, device, 42, post, new AbortController().signal)).kind, "error");
+  assert.equal((await unlockConnectedDoor(smallMtu, device, 42, post, new AbortController().signal, undefined,
+    (timing) => timings.push(timing))).kind, "error");
+  assert.equal(timings[1].mtu, 23);
   assert.equal(issued, 1);
   assert.equal(removed, 2);
 });

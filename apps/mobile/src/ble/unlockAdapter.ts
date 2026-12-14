@@ -27,9 +27,11 @@ export function unlockConnectedDoor(
   onPendingWrite?: (outcome: UnlockOutcome) => void,
   onTiming?: (timing: UnlockTiming) => void,
 ) {
+  // The MTU read before sending (below) is added to the SW-T42 timing so a bench run records it (OQ-7).
+  let mtu: number | null = null;
   return unlockDoor(doorBleId, signal, {
     onPendingWrite,
-    onTiming,
+    onTiming: onTiming && ((timing) => onTiming({ ...timing, mtu })),
     readStatus: () => readDeviceStatus(device, doorBleId),
     readChallenge: () => readFreshChallenge(device),
     issue: (id, challenge, requestId, issueSignal) =>
@@ -61,6 +63,7 @@ export function unlockConnectedDoor(
             await Promise.race([
               (async () => {
                 const devices = await manager.devices([device.id]);
+                mtu = typeof devices[0]?.mtu === "number" ? devices[0].mtu : null;
                 if (!devices[0] || devices[0].mtu < RESPONSE_BYTES + 3) {
                   throw new Error("BLE MTU cannot hold a response");
                 }
