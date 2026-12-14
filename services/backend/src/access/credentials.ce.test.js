@@ -135,6 +135,34 @@ describe("door credential flow against the real CE security service", { skip: sk
     assert.deepEqual(event.rows, [{ user_id: userId, cred: credentialId }]);
   });
 
+  // SW-T40: the app lost the response and retries with the same requestId.
+  test("a retry with the same requestId gets the same CE credential; once the door used it, a new one", async () => {
+    const challenge = randomBytes(16).toString("base64url");
+    const body = { doorId: doorBle, deviceChallenge: challenge, requestId: randomUUID() };
+    const first = await ask(userId, body);
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    const again = await ask(userId, body);
+    assert.deepEqual([again.status, again.body], [201, first.body]);
+    const other = await ask(userId, { ...body, requestId: randomUUID() });
+    assert.deepEqual([other.status, other.body.reasonCode], [403, "OUTSTANDING_CREDENTIAL"]);
+    const { credentialId, blob } = first.body.credential;
+    const raw = Buffer.from(blob, "base64url");
+    assert.ok(createHmac("sha256", doorKeyFor(doorBle)).update(raw.subarray(0, 48)).digest().equals(raw.subarray(48)));
+
+    const batch = JSON.stringify({
+      type: "log-batch", doorId: doorBle, bootId: 1, uptimeMs: 20_000,
+      records: [{ seq: 2, bootId: 1, uptimeMs: 19_000, event: "GRANTED", reason: "OK", userId: userBle, credentialId, rssi: -60, offline: false }],
+    });
+    const upload = await fetch(`${baseUrl}/api/v1/doors/${doorBle}/logs`, {
+      method: "POST", headers: { "x-ce-tag": mac(doorKeyFor(doorBle), "ce-logbatch/v1", batch) }, body: batch,
+    });
+    assert.equal(upload.status, 200);
+    const afterUse = await ask(userId, body);
+    assert.equal(afterUse.status, 201);
+    assert.notEqual(afterUse.body.credential.credentialId, credentialId, "a used credential is never handed out again");
+    await pool.query("DELETE FROM credential_issuances WHERE user_id = $1 AND credential_status = 'issued'", [userId]);
+  });
+
   test("CE's denials come through unchanged: no grant and outside schedule", async () => {
     const stranger = await ask(strangerId, { doorId, deviceChallenge: randomBytes(16).toString("base64url") });
     assert.deepEqual([stranger.status, stranger.body.reasonCode], [403, "NO_PERMISSION"]);

@@ -94,17 +94,17 @@ test("iOS announces each terminal outcome with its title and detail, not progres
   assert.deepEqual(screen.announcements, []);
   for (const [kind, title] of [
     ["granted", "Device reported unlock"], ["denied", "Access denied"],
-    ["error", "Unlock unavailable"], ["unknown", "Outcome unknown"],
+    ["error", "Unlock unavailable"], ["unknown", "Outcome unknown"], ["offline", "Connection needed"],
   ]) {
     screen.setOutcome({ kind, message: "Check the door before trying again." });
     screen.render();
     screen.render();
     assert.equal(screen.announcements.at(-1), `${title}. Check the door before trying again.`);
   }
-  assert.equal(screen.announcements.length, 4);
+  assert.equal(screen.announcements.length, 5);
   screen.setOutcome({ kind: "unknown", message: "Check the door before trying again." });
   screen.render();
-  assert.equal(screen.announcements.length, 5);
+  assert.equal(screen.announcements.length, 6);
 });
 
 test("reports connection transitions and gives feedback only while Home is active", () => {
