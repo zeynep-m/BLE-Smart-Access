@@ -27,6 +27,9 @@ rate limits were on. Each row is 200 requests; the login and credential rows use
 The test waited 65 s between credential steps, because a user can hold only one credential per 60 s
 (OQ-1).
 
+**Script:** [`services/backend/scripts/stress.mjs`](../services/backend/scripts/stress.mjs); how to run it:
+[scripts README](../services/backend/scripts/README.md).
+
 **Result:** 3,000 requests to five endpoints at 1, 10 and 50 concurrent clients, all successful (0 %
 errors). The same test in a cloud test environment also had 0 % errors, with similar numbers.
 
@@ -70,7 +73,8 @@ This is only the server's share of the 2000 ms end-to-end target; BLE and networ
 
 ## Health monitoring
 
-On 2026-12-06 a script checked the backend `/health` and the CE service `/healthz` every 5 s:
+On 2026-12-06 [`services/backend/scripts/uptime.mjs`](../services/backend/scripts/uptime.mjs) checked the backend `/health`
+and the CE service `/healthz` every 5 s:
 
 - Laptop: 28.9 minutes, 347 of 347 checks ok per service (100 %), no outage; p95 response time 7.9 ms
   (backend) and 12.6 ms (CE).
@@ -83,5 +87,7 @@ The backend `/health` shows that the server is running; it does not check the da
 ## Limits
 
 - Backend, CE service and database ran on one machine, so there is no network latency between them.
-- The stress test, health monitor and timing scripts are not in this repository.
+- The stress test and health monitor scripts are in [`services/backend/scripts/`](../services/backend/scripts/README.md);
+  run them only against a local or test setup. The script behind the credential request timing is not in this
+  repository.
 - These are short test runs on development setups, not measurements of a deployed system.
