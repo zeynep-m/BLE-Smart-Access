@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listAccessLogs, monitorAccessLogs, type LogQuery } from "./accessLogs";
+import { listAccessLogs, monitorAccessLogs, reviewAccessLog, type LogQuery } from "./accessLogs";
 
 const query: LogQuery = { userId: "", doorId: "", date: "", decision: "", cursor: null };
 const log = {
@@ -46,6 +46,40 @@ describe("access records", () => {
       "/api/v1/access-logs?limit=50&userId=user&decision=DENIED&cursor=next%2Bcursor",
       expect.objectContaining({ headers: { Authorization: "Bearer token" }, credentials: "same-origin" }),
     );
+  });
+
+  it("filters by review status", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(page());
+    vi.stubGlobal("fetch", fetchMock);
+    await listAccessLogs("token", { ...query, reviewStatus: "pending" });
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/access-logs?limit=50&reviewStatus=pending");
+  });
+
+  it("sends an offline review with a trimmed note and returns the updated record", async () => {
+    const reviewed = { ...log, id: "evt/1", source: "device", decision: "GRANTED", reviewStatus: "flagged" };
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(reviewed))));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await reviewAccessLog("token", "evt/1", "flagged", "  wrong person  ");
+    expect(result.reviewStatus).toBe("flagged");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/v1/access-logs/evt%2F1/review");
+    expect(init).toMatchObject({ method: "POST", headers: { Authorization: "Bearer token", "Content-Type": "application/json" } });
+    expect(JSON.parse(init.body)).toEqual({ reviewStatus: "flagged", note: "wrong person" });
+    await reviewAccessLog("token", "evt/1", "approved", "   ");
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ reviewStatus: "approved" });
+  });
+
+  it("reports review failures without sending an over-long note", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockRejectedValueOnce(new TypeError("offline"));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(reviewAccessLog("token", "id", "approved")).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/already reviewed/) });
+    await expect(reviewAccessLog("token", "id", "approved")).rejects.toMatchObject({ status: 401 });
+    await expect(reviewAccessLog("token", "id", "approved")).rejects.toThrow(/may have been saved/);
+    await expect(reviewAccessLog("token", "id", "approved", "x".repeat(501))).rejects.toMatchObject({ status: 400 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("reports invalid responses and authorization failures", async () => {

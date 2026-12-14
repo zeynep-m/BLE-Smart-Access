@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { monitorAccessLogs, type AccessLog, type LogQuery } from "./accessLogs";
+import { AccessLogError, monitorAccessLogs, REVIEW_NOTE_MAX, reviewAccessLog, type AccessLog, type LogQuery, type ReviewResult } from "./accessLogs";
 
-const emptyFilters = { userId: "", doorId: "", date: "", decision: "" } as const;
-type Filters = Omit<LogQuery, "cursor">;
+type Filters = Required<Omit<LogQuery, "cursor">>;
+const emptyFilters: Filters = { userId: "", doorId: "", date: "", decision: "", reviewStatus: "" };
+
+// ADR-0003: door events approved while the door was offline wait for an admin review.
+const REVIEW_LABEL: Record<string, string> = {
+  not_required: "Not required",
+  pending: "Needs review",
+  approved: "Approved",
+  flagged: "Flagged",
+};
+const reviewLabel = (status: string) => REVIEW_LABEL[status] ?? status;
 
 function logTime(log: AccessLog) {
   const timestamp = log.timeSource === "server_receipt" ? log.receivedAt : (log.occurredAt ?? log.receivedAt);
@@ -10,8 +19,9 @@ function logTime(log: AccessLog) {
   return `${new Date(timestamp).toLocaleString()}${label}`;
 }
 
-export function AccessRecordsView({ token, onUnauthorized }: {
+export function AccessRecordsView({ token, canReview = false, onUnauthorized }: {
   token: string;
+  canReview?: boolean;
   onUnauthorized: (token: string) => void;
 }) {
   const [filters, setFilters] = useState<Filters>(emptyFilters);
@@ -23,6 +33,10 @@ export function AccessRecordsView({ token, onUnauthorized }: {
   const [connection, setConnection] = useState<"connecting" | "live" | "reconnecting">("connecting");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [reviewing, setReviewing] = useState<ReviewResult | null>(null);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewDone, setReviewDone] = useState("");
   const monitor = useRef<ReturnType<typeof monitorAccessLogs> | null>(null);
   const cursor = cursors[cursors.length - 1];
 
@@ -46,7 +60,35 @@ export function AccessRecordsView({ token, onUnauthorized }: {
     };
   }, [token, applied, cursor, onUnauthorized]);
 
+  useEffect(() => {
+    setNote("");
+    setReviewError("");
+    setReviewDone("");
+  }, [selectedId]);
+
   const selected = logs.find((log) => log.id === selectedId);
+  const review = async (result: ReviewResult) => {
+    if (!selected || reviewing) return;
+    setReviewing(result);
+    setReviewError("");
+    setReviewDone("");
+    try {
+      const updated = await reviewAccessLog(token, selected.id, result, note);
+      setLogs((current) => current.map((log) => (log.id === updated.id ? updated : log)));
+      setNote("");
+      setReviewDone(result === "approved" ? "Review saved: approved." : "Review saved: flagged.");
+      monitor.current?.refresh();
+    } catch (failure) {
+      if (failure instanceof AccessLogError && failure.status === 401) {
+        setReviewError("The review was not saved. Once your session is refreshed, please try again.");
+        onUnauthorized(token);
+      } else {
+        setReviewError(failure instanceof Error ? failure.message : "Could not save the review.");
+      }
+    } finally {
+      setReviewing(null);
+    }
+  };
   const apply = (next: Filters) => {
     setCursors([null]);
     setApplied({ ...next, userId: next.userId.trim(), doorId: next.doorId.trim() });
@@ -63,6 +105,7 @@ export function AccessRecordsView({ token, onUnauthorized }: {
         <label>Door ID<input value={filters.doorId} onChange={(event) => setFilters({ ...filters, doorId: event.target.value })} placeholder="UUID" /></label>
         <label>Date<input type="date" value={filters.date} onChange={(event) => setFilters({ ...filters, date: event.target.value })} /></label>
         <label>Result<select value={filters.decision} onChange={(event) => setFilters({ ...filters, decision: event.target.value as Filters["decision"] })}><option value="">All</option><option value="GRANTED">Granted</option><option value="DENIED">Denied</option></select></label>
+        <label>Review<select value={filters.reviewStatus} onChange={(event) => setFilters({ ...filters, reviewStatus: event.target.value as Filters["reviewStatus"] })}><option value="">All</option><option value="pending">Needs review</option><option value="approved">Approved</option><option value="flagged">Flagged</option></select></label>
         <button className="primary-button filter-apply" type="submit">Apply</button>
         <button className="secondary-button" type="button" onClick={() => { setFilters(emptyFilters); apply(emptyFilters); }}>Reset</button>
         <button className="secondary-button" type="button" onClick={() => monitor.current?.refresh()}>Refresh</button>
@@ -77,7 +120,7 @@ export function AccessRecordsView({ token, onUnauthorized }: {
               <td className="mono">{logTime(log)}</td>
               <td><strong>{log.userName ?? "Unknown"}</strong><span className="department mono">{log.userId ?? "—"}</span></td>
               <td><strong>{log.doorName ?? "Unknown"}</strong><span className="department mono">{log.doorId ?? "—"}</span></td>
-              <td><span className={`record-result ${log.decision.toLowerCase()}`}>{log.decision === "GRANTED" ? "Granted" : "Denied"}</span></td>
+              <td><span className={`record-result ${log.decision.toLowerCase()}`}>{log.decision === "GRANTED" ? "Granted" : "Denied"}</span>{log.reviewStatus === "pending" && <span className="department">Needs review</span>}</td>
               <td>{log.riskScore === null ? "—" : log.riskScore.toFixed(3)}</td>
               <td><button className="detail-button" type="button" onClick={() => setSelectedId(log.id)}>Details</button></td>
             </tr>)}</tbody>
@@ -95,10 +138,20 @@ export function AccessRecordsView({ token, onUnauthorized }: {
             <div><dt>Result</dt><dd>{selected.decision}</dd></div>
             <div><dt>Reason</dt><dd>{selected.reasonCode}</dd></div>
             <div><dt>Source</dt><dd>{selected.source === "device" ? "Door" : "Credential issuance"}</dd></div>
-            <div><dt>Review status</dt><dd>{selected.reviewStatus}</dd></div>
+            <div><dt>Review status</dt><dd>{reviewLabel(selected.reviewStatus)}</dd></div>
             <div><dt>Risk score</dt><dd>{selected.riskScore === null ? "Not scored" : selected.riskScore.toFixed(3)}</dd></div>
           </dl>
-          <p className="read-only-note">Read only. Records cannot be edited.</p>
+          {selected.reviewStatus === "pending" && canReview && <section className="record-review" aria-label="Offline access review">
+            <p className="read-only-note">This access was approved while the door was offline. Approve it, or flag it for follow-up.</p>
+            <label>Note (optional)<textarea value={note} maxLength={REVIEW_NOTE_MAX} rows={3} disabled={reviewing !== null} onChange={(event) => setNote(event.target.value)} /></label>
+            <div className="record-review-actions">
+              <button className="primary-button" type="button" disabled={reviewing !== null} onClick={() => void review("approved")}>{reviewing === "approved" ? "Approving…" : "Approve"}</button>
+              <button className="secondary-button" type="button" disabled={reviewing !== null} onClick={() => void review("flagged")}>{reviewing === "flagged" ? "Flagging…" : "Flag"}</button>
+            </div>
+          </section>}
+          {reviewError && <div className="login-error" role="alert">{reviewError}</div>}
+          {reviewDone && <p className="read-only-note" role="status">{reviewDone}</p>}
+          <p className="read-only-note">Records cannot be edited.{canReview ? " Only offline accesses can be reviewed." : ""}</p>
         </aside>}
       </div>
       <footer className="table-footer">
