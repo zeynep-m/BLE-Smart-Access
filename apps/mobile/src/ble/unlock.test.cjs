@@ -318,3 +318,54 @@ for (const interruption of ["timeout", "abort", "notification", "malformed"]) {
     assert.equal(f.removed, 1);
   });
 }
+
+// SW-T42: step timings for the bench latency measurement.
+test("reports how long each step took, once, after the outcome", async () => {
+  let clock = 1_000;
+  const timings = [];
+  const step = (ms, value) => async () => { clock += ms; return value; };
+  const f = fixture({
+    now: () => clock,
+    onTiming: (timing) => timings.push(timing),
+    readStatus: step(30, { state: "ready", device_ref: 3, door_ble_id: 7 }),
+    readChallenge: step(20, { challenge: "test-challenge" }),
+    issue: async () => {
+      clock += 150;
+      return Response.json({ decision: "GRANTED", reasonCode: "OK", credential: { blob: credential } }, { status: 201 });
+    },
+  });
+  const result = unlockDoor(7, new AbortController().signal, f.deps);
+  await f.written;
+  clock += 400;
+  f.result(granted);
+  assert.equal((await result).kind, "granted");
+  assert.deepEqual(timings, [{
+    outcome: "granted", totalMs: 600, notifyReadyMs: 0, statusMs: 30, challengeMs: 20, credentialMs: 150,
+    credentialAttempts: 1, resultMs: 400,
+  }]);
+});
+
+test("timing counts credential retries, leaves skipped steps null, and never changes the outcome", async () => {
+  const timings = [];
+  let calls = 0;
+  const retried = fixture({
+    issueRetryDelaysMs: [1],
+    onTiming: (timing) => timings.push(timing),
+    issue: async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("Network request failed");
+      return new Response(null, { status: 403 });
+    },
+  });
+  assert.equal((await unlockDoor(7, new AbortController().signal, retried.deps)).kind, "denied");
+  assert.equal(timings.length, 1);
+  assert.equal(timings[0].outcome, "denied");
+  assert.equal(timings[0].credentialAttempts, 2);
+  assert.equal(timings[0].resultMs, null);
+
+  const throwing = fixture({ onTiming: () => { throw new Error("display failed"); } });
+  const result = unlockDoor(7, new AbortController().signal, throwing.deps);
+  await throwing.written;
+  throwing.result(granted);
+  assert.equal((await result).kind, "granted");
+});

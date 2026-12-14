@@ -5,6 +5,20 @@ export type UnlockOutcome =
   | { kind: "error"; message: string }
   | { kind: "unknown"; message: string };
 
+// SW-T42: how long each step of one unlock took, for the bench latency measurement (target: under 2 s from the
+// phone to the door's unlock signal). A step that did not happen is null. resultMs ends when the door's
+// unlock_result notification arrives; the firmware sends "granted" only after it has switched the relay on.
+export type UnlockTiming = {
+  outcome: UnlockOutcome["kind"];
+  totalMs: number;
+  notifyReadyMs: number | null;
+  statusMs: number | null;
+  challengeMs: number | null;
+  credentialMs: number | null;
+  credentialAttempts: number;
+  resultMs: number | null;
+};
+
 type Status = { state: "ready" | "busy" | "error"; device_ref: number; door_ble_id: number };
 type Subscription = { waitUntilReady: (signal: AbortSignal) => Promise<void>; remove: () => void };
 type Dependencies = {
@@ -22,6 +36,8 @@ type Dependencies = {
   issueRetryDelaysMs?: number[];
   issueBudgetMs?: number;
   now?: () => number;
+  // SW-T42: called once per unlock, after the outcome is known. Must not throw (errors are ignored).
+  onTiming?: (timing: UnlockTiming) => void;
 };
 
 const UNKNOWN: UnlockOutcome = {
@@ -192,6 +208,44 @@ export async function unlockDoor(
   signal: AbortSignal,
   deps: Dependencies,
 ): Promise<UnlockOutcome> {
+  const clock = deps.now ?? Date.now;
+  const started = clock();
+  const marks: Partial<Record<"ready" | "status" | "challenge" | "credential" | "write" | "result", number>> = {};
+  let credentialAttempts = 0;
+  const outcome = await unlockSteps(doorBleId, signal, {
+    ...deps,
+    issue: (...args) => {
+      credentialAttempts += 1;
+      return deps.issue(...args);
+    },
+  }, (step) => { marks[step] = clock(); });
+  if (deps.onTiming) {
+    const between = (from: number | undefined, to: number | undefined) =>
+      from === undefined || to === undefined ? null : to - from;
+    try {
+      deps.onTiming({
+        outcome: outcome.kind,
+        totalMs: clock() - started,
+        notifyReadyMs: between(started, marks.ready),
+        statusMs: between(marks.ready, marks.status),
+        challengeMs: between(marks.status, marks.challenge),
+        credentialMs: between(marks.challenge, marks.credential),
+        credentialAttempts,
+        resultMs: between(marks.write, marks.result),
+      });
+    } catch {
+      // Timing is diagnostics only; it never changes the unlock outcome.
+    }
+  }
+  return outcome;
+}
+
+async function unlockSteps(
+  doorBleId: number,
+  signal: AbortSignal,
+  deps: Dependencies,
+  mark: (step: "ready" | "status" | "challenge" | "credential" | "write" | "result") => void,
+): Promise<UnlockOutcome> {
   let writeStarted = false;
   let notificationFailed = false;
   let subscription: Subscription | undefined;
@@ -221,9 +275,11 @@ export async function unlockDoor(
       if (writeStarted) settle?.(UNKNOWN);
     });
     await subscription.waitUntilReady(signal);
+    mark("ready");
     cancelled();
     if (notificationFailed) return FAILED;
     const status = await untilCancelled(deps.readStatus(), signal);
+    mark("status");
     cancelled();
     if (status.door_ble_id !== doorBleId || status.state !== "ready") {
       return { kind: "error", message: "The connected door is not ready or its identifier changed." };
@@ -233,10 +289,12 @@ export async function unlockDoor(
       return FAILED;
     }
     const challenge = await untilCancelled(deps.readChallenge(), signal);
+    mark("challenge");
     cancelled();
     if (notificationFailed) return FAILED;
     const issueResult = await issueWithRetry(doorBleId, challenge.challenge, currentRequestId, signal, deps,
       () => notificationFailed);
+    mark("credential");
     cancelled();
     if (issueResult.status === 403) {
       return { kind: "denied", message: "The access service denied the request. A previously issued key may require waiting a minute." };
@@ -265,6 +323,7 @@ export async function unlockDoor(
       timeout = setTimeout(() => resolve(UNKNOWN), deps.responseTimeoutMs ?? 5_000);
     });
     writeStarted = true;
+    mark("write");
     const write = deps.write(payload).then(
       () => {
         writeSettled = true;
@@ -277,6 +336,7 @@ export async function unlockDoor(
       },
     );
     const outcome = await result;
+    mark("result");
     if (!writeSettled) {
       try {
         deps.onPendingWrite?.(outcome);
