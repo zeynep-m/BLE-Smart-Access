@@ -50,8 +50,10 @@ stops each source after enough matches, had a median of 1.8 ms. In this dataset,
 the new plan used both access-log ordering indexes and needed only 57 latest
 score lookups to produce the first 51 qualifying rows. This is a query-plan
 comparison for this threshold and score distribution, not an API latency or a
-general performance guarantee; sparse matches or a higher threshold can
-require scanning more rows.
+general performance guarantee. There is no index on `score`, so every scanned
+row still needs one latest-score lookup: when few rows qualify (a very high
+threshold or sparse scores), the query scans many rows and the gain shrinks
+toward the cost of the original query.
 
 PostgreSQL-backed tests cover the API shape, filters, latest scores (including
 an older high score followed by a newer low score), and keyset cursor ordering
