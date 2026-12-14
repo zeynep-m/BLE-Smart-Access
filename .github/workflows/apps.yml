@@ -1,0 +1,80 @@
+name: apps
+
+# Mobile app and admin dashboard: type checks, unit tests and the dashboard build.
+# Node 24: the dashboard's jsdom needs ^22.22.2 || ^24.15.0, the mobile tests need >= 22.18 (type stripping).
+
+on:
+  pull_request:
+    paths:
+      - "apps/mobile/**"
+      - "apps/admin-dashboard/**"
+      - ".github/workflows/apps.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/mobile/**"
+      - "apps/admin-dashboard/**"
+      - ".github/workflows/apps.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      # There is no test glob: every test file is listed in one of these scripts (see the README).
+      - name: Tests (auth)
+        run: npm run test:auth
+
+      - name: Tests (history)
+        run: npm run test:history
+
+      - name: Tests (BLE)
+        run: npm run test:ble
+
+      - name: Tests (settings)
+        run: npm run test:settings
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/admin-dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/admin-dashboard/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Type check
+        run: npm run lint
+
+      - name: Tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
