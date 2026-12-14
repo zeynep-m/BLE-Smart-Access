@@ -77,7 +77,7 @@ function createScreen(platform) {
     return exports.HomeScreen({ navigation: {}, route: { params: { user: { fullName: "Test", email: "test@example.com" } } } });
   };
   return {
-    announcements, feedback, render,
+    announcements, feedback, render, exports,
     setConnectionState: (value) => { connection = value; },
     setOutcome: (outcome) => { unlockState = outcome; },
     setBusy: (value) => { unlockBusy = value; },
@@ -184,4 +184,22 @@ test("keeps the unlock button disabled when the outcome is unknown but the write
   assert.ok(button);
   assert.equal(button.props.disabled, true);
   assert.equal(button.props.accessibilityState.disabled, true);
+});
+
+// SW-T42: the bench screen shows the last unlock's timing so a tester can record it.
+test("shows the unlock timing line under the outcome", () => {
+  const screen = createScreen("ios");
+  const measurement = {
+    outcome: "granted", totalMs: 640, notifyReadyMs: 40, statusMs: 60, challengeMs: 50, credentialMs: 120,
+    credentialAttempts: 1, resultMs: 370, connectMs: 900,
+  };
+  assert.equal(screen.exports.timingText(measurement),
+    "Timing: unlock 640 ms (key 120 ms, door 370 ms), connect 900 ms.");
+  assert.equal(screen.exports.timingText({ ...measurement, credentialAttempts: 2, resultMs: null, connectMs: null }),
+    "Timing: unlock 640 ms (key 120 ms, 2 tries, door n/a), connect n/a.");
+  screen.setOutcome({ kind: "granted", message: "Reported", measurement });
+  const text = JSON.stringify(screen.render());
+  assert.ok(text.includes("Timing: unlock 640 ms"));
+  screen.setOutcome({ kind: "granted", message: "Reported" });
+  assert.ok(!JSON.stringify(screen.render()).includes("Timing:"));
 });

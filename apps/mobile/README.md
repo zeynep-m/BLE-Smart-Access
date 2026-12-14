@@ -117,6 +117,28 @@ disconnected successfully. One subsequent authorized unlock reported
 solenoid remained disconnected. The firmware version and MTU for this repeat
 were not confirmed.
 
+### Measuring unlock latency (SW-T42)
+
+After each bench unlock the result card shows one line such as
+`Timing: unlock 640 ms (key 120 ms, door 370 ms), connect 900 ms.` and the app
+logs the same numbers as `[SW-T42] unlock timing {...}`. The fields are:
+
+- `connect`: from pressing Connect until the door is connected and its status
+  and a challenge were read (BLE connection and GATT discovery);
+- `unlock`: from pressing Unlock until the door's result notification arrives;
+- `key`: the `POST /access/credentials` request (backend + CE), with the number
+  of tries when SW-T40 retried it;
+- `door`: from starting the BLE write until the door's `unlock_result`. The
+  firmware sends `granted` only after it has switched the relay on, so for a
+  granted result this ends at the hardware unlock signal.
+
+The project target is under 2 s from the phone to the unlock signal; report
+`connect + unlock` against it, and `unlock` alone for an already connected
+phone. The time the tester takes to press the buttons is not included. Record
+each run (phone model, build, firmware commit, backend URL, distance, result),
+for example 20 granted runs, and report the median and the slowest run. A run
+that ends `unknown` or `denied` is reported separately, not as a fast success.
+
 Access History loads the signed-in user's records from `/me/access-logs`.
 Credential decisions and door events are labeled separately; a credential grant
 does not confirm that a door opened. Records are paginated, and the result filter

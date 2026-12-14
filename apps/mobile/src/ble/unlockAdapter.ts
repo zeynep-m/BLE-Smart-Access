@@ -6,7 +6,7 @@ import {
   ACCESS_SERVICE_UUID,
 } from "./constants";
 import { readDeviceStatus, readFreshChallenge } from "./identity";
-import { unlockDoor, type UnlockOutcome } from "./unlock";
+import { unlockDoor, type UnlockOutcome, type UnlockTiming } from "./unlock";
 
 type Post = (path: string, body: unknown, signal?: AbortSignal) => Promise<Response>;
 const READY_TIMEOUT_MS = 5_000;
@@ -25,9 +25,11 @@ export function unlockConnectedDoor(
   post: Post,
   signal: AbortSignal,
   onPendingWrite?: (outcome: UnlockOutcome) => void,
+  onTiming?: (timing: UnlockTiming) => void,
 ) {
   return unlockDoor(doorBleId, signal, {
     onPendingWrite,
+    onTiming,
     readStatus: () => readDeviceStatus(device, doorBleId),
     readChallenge: () => readFreshChallenge(device),
     issue: (id, challenge, requestId, issueSignal) =>

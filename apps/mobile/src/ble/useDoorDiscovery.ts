@@ -9,7 +9,7 @@ import { createDoorConnectionController, type DoorConnectionState } from "./door
 import { BleProtocolError, readAdvertisedDoorBleId, readDeviceStatus, readFreshChallenge } from "./identity";
 import { isBluetoothReady, observeBluetoothState } from "./permissions";
 import { startAccessDeviceScan } from "./scanner";
-import type { UnlockOutcome } from "./unlock";
+import type { UnlockOutcome, UnlockTiming } from "./unlock";
 import { unlockConnectedDoor } from "./unlockAdapter";
 
 type Controller = ReturnType<typeof createDiscoveryController<Device>>;
@@ -18,6 +18,11 @@ const initialDiscovery: DiscoveryState = { status: "idle", doors: [], error: nul
 const initialConnection: DoorConnectionState = { status: "idle", door: null, error: null };
 let managerCleanup = Promise.resolve();
 let managerCleanupPending = false;
+
+// SW-T42: the last unlock's step timings and how long the door connection took, shown on the bench screen and logged
+// as "[SW-T42] unlock timing" so a bench run can be recorded without Xcode.
+export type UnlockMeasurement = UnlockTiming & { connectMs: number | null };
+export type UnlockView = (UnlockOutcome & { measurement?: UnlockMeasurement | null }) | { kind: "working"; message: string };
 
 export function useDoorDiscovery(onConnectionChange?: (state: DoorConnectionState) => void) {
   const { authenticatedPost, getSessionSignal } = useAuth();
@@ -33,7 +38,10 @@ export function useDoorDiscovery(onConnectionChange?: (state: DoorConnectionStat
   const mounted = useRef(true);
   const unlockInProgress = useRef(false);
   const [unlockBusy, setUnlockBusy] = useState(false);
-  const [unlockState, setUnlockState] = useState<UnlockOutcome | { kind: "working"; message: string } | null>(null);
+  const [unlockState, setUnlockState] = useState<UnlockView | null>(null);
+  const connectStartedAt = useRef<number | null>(null);
+  const lastConnectMs = useRef<number | null>(null);
+  const lastTiming = useRef<UnlockMeasurement | null>(null);
   const unlockEnabled = Platform.OS === "ios" && process.env.EXPO_PUBLIC_ENABLE_BENCH_UNLOCK === "true";
 
   useEffect(() => {
@@ -98,8 +106,18 @@ export function useDoorDiscovery(onConnectionChange?: (state: DoorConnectionStat
           },
           disconnect: (deviceId) => disconnectAccessDevice(currentManager, deviceId),
           unlock: (device, door, signal, onPendingWrite) =>
-            unlockConnectedDoor(currentManager, device, door.doorBleId, authenticatedPost, signal, onPendingWrite),
+            unlockConnectedDoor(currentManager, device, door.doorBleId, authenticatedPost, signal, onPendingWrite,
+              (timing) => {
+                lastTiming.current = { ...timing, connectMs: lastConnectMs.current };
+                console.info("[SW-T42] unlock timing", JSON.stringify(lastTiming.current));
+              }),
           onChange: (state) => {
+            if (state.status === "connected" && connectStartedAt.current !== null) {
+              lastConnectMs.current = Date.now() - connectStartedAt.current;
+              connectStartedAt.current = null;
+            } else if (state.status === "error" || state.status === "idle") {
+              connectStartedAt.current = null;
+            }
             if (active) {
               setConnection(state);
               onConnectionChange?.(state);
@@ -180,11 +198,12 @@ export function useDoorDiscovery(onConnectionChange?: (state: DoorConnectionStat
       unlockInProgress.current = true;
       setUnlockBusy(true);
       setUnlockState({ kind: "working", message: "Requesting access and waiting for the device…" });
+      lastTiming.current = null;
       const finish = (outcome: UnlockOutcome) => {
         unlockInProgress.current = false;
         if (mounted.current) {
           setUnlockBusy(false);
-          setUnlockState({ ...outcome });
+          setUnlockState({ ...outcome, measurement: lastTiming.current });
         }
       };
       void connectionController.unlock(getSessionSignal(), (outcome) => {
@@ -201,6 +220,8 @@ export function useDoorDiscovery(onConnectionChange?: (state: DoorConnectionStat
       if (connectionController && isFocused && foreground && !bluetoothError && isBluetoothReady(bluetoothState) &&
           !unlockInProgress.current && (connection.status === "idle" || connection.status === "error")) {
         setUnlockState(null);
+        connectStartedAt.current = Date.now();
+        lastConnectMs.current = null;
         connectionController.connect(door);
       }
     },

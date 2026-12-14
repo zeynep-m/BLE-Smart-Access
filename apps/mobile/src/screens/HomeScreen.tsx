@@ -3,7 +3,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { State } from "react-native-ble-plx";
-import { useDoorDiscovery } from "../ble/useDoorDiscovery";
+import { useDoorDiscovery, type UnlockMeasurement } from "../ble/useDoorDiscovery";
 import type { UnlockOutcome } from "../ble/unlock";
 import { ProgressIndicator } from "../components/ProgressIndicator";
 import { useMobileFeedback } from "../components/MobileFeedbackProvider";
@@ -26,6 +26,14 @@ function bluetoothMessage(state: State): { title: string; detail: string } {
     default:
       return { title: "Checking Bluetooth", detail: "Waiting for Bluetooth status." };
   }
+}
+
+// SW-T42 bench measurement: one line a tester can photograph or copy into the latency table.
+export function timingText(m: UnlockMeasurement): string {
+  const ms = (value: number | null) => (value === null ? "n/a" : `${value} ms`);
+  return `Timing: unlock ${ms(m.totalMs)} (key ${ms(m.credentialMs)}` +
+    `${m.credentialAttempts > 1 ? `, ${m.credentialAttempts} tries` : ""}, door ${ms(m.resultMs)})` +
+    `, connect ${ms(m.connectMs)}.`;
 }
 
 function unlockTitle(kind: UnlockOutcome["kind"] | "working"): string {
@@ -126,6 +134,9 @@ export function HomeScreen({ navigation, route }: Props) {
             {unlockTitle(unlockState.kind)}
           </Text>
           <Text style={styles.connectionDetail}>{unlockState.message}</Text>
+          {"measurement" in unlockState && unlockState.measurement && (
+            <Text style={styles.connectionDetail}>{timingText(unlockState.measurement)}</Text>
+          )}
         </View>
       )}
 
