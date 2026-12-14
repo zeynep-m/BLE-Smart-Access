@@ -1,6 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { deactivateDoor, DoorApiError, listDoors, updateDoor, type Door, type DoorStatus, type DoorUpdate } from "./doors";
+import {
+  deactivateDoor, DoorApiError, listDoors, RSSI_MAX, RSSI_MIN, updateDoor,
+  type Door, type DoorStatus, type DoorUpdate, type OfflineMode,
+} from "./doors";
 import { ModalDialog } from "./UsersView";
+
+// ADR-0003: "enabled" verifies offline and flags the access for review; "disabled" refuses while the door is offline.
+const OFFLINE_LABEL: Record<OfflineMode, string> = { enabled: "Allowed, flagged for review", disabled: "Refused" };
+// Firmware Wi-Fi sync does not exist yet, so a saved setting cannot reach the door.
+const SYNC_NOTE = "Offline mode and the signal threshold apply at the door's next sync. Doors cannot sync yet, so changes do not reach the door until sync is available.";
 
 type Props = { token: string; canEdit: boolean; onUnauthorized: (token: string) => void };
 
@@ -139,10 +147,11 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
       {error && <div className="login-error" role="alert">{error} <button type="button" onClick={refresh}>Retry</button></div>}
       <div className="table-wrap">
         <table>
-          <thead><tr><th>Door ID</th><th>Name</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Door ID</th><th>Name</th><th>Location</th><th>Offline access</th><th>Status</th><th>Actions</th></tr></thead>
           <tbody>{doors.map((door) => <tr key={door.id}>
             <td className="mono">{door.id}{door.deviceId && <span className="department">{door.deviceId}</span>}</td>
             <td><strong>{door.name}</strong></td><td>{door.location || "—"}</td>
+            <td>{OFFLINE_LABEL[door.offlineMode]}</td>
             <td><span className={`status ${door.status === "active" ? "active" : "inactive"}`}><span aria-hidden="true">●</span>{door.status === "active" ? "Active" : door.status === "disabled" ? "Inactive" : "Maintenance"}</span></td>
             <td>{canEdit ? <div className="row-actions">
               <button type="button" onClick={(event) => { openAction(event.currentTarget); setEditing(door); }}>Edit</button>
@@ -180,12 +189,19 @@ function DoorForm({ door, saving, error, uncertain, onCancel, onSave }: {
 }) {
   const [name, setName] = useState(door.name);
   const [location, setLocation] = useState(door.location ?? "");
+  const [offlineMode, setOfflineMode] = useState<OfflineMode>(door.offlineMode);
+  const [rssi, setRssi] = useState(String(door.rssiThreshold));
   const [validationError, setValidationError] = useState("");
   const [discardOpen, setDiscardOpen] = useState(false);
+  const rssiValue = /^-?\d+$/.test(rssi.trim()) ? Number(rssi.trim()) : NaN;
+  const rssiValid = Number.isInteger(rssiValue) && rssiValue >= RSSI_MIN && rssiValue <= RSSI_MAX;
   const changes: DoorUpdate = {};
   if (name.trim() !== door.name) changes.name = name.trim();
   if (location.trim() !== (door.location ?? "")) changes.location = location.trim();
-  const dirty = name !== door.name || location !== (door.location ?? "");
+  if (offlineMode !== door.offlineMode) changes.offlineMode = offlineMode;
+  if (rssi.trim() !== String(door.rssiThreshold)) changes.rssiThreshold = rssiValue;
+  const dirty = name !== door.name || location !== (door.location ?? "") || offlineMode !== door.offlineMode ||
+    rssi !== String(door.rssiThreshold);
   const cancel = () => {
     if (saving) return;
     if (uncertain || !dirty) onCancel();
@@ -196,6 +212,7 @@ function DoorForm({ door, saving, error, uncertain, onCancel, onSave }: {
     if (saving || uncertain || discardOpen) return;
     if (!name.trim() || name.trim().length > 80) setValidationError("Name must be between 1 and 80 characters.");
     else if (location.trim().length > 160) setValidationError("Location must be at most 160 characters.");
+    else if (!rssiValid) setValidationError(`Signal threshold must be a whole number from ${RSSI_MIN} to ${RSSI_MAX} dBm.`);
     else if (Object.keys(changes).length) {
       setValidationError("");
       onSave(changes);
@@ -210,7 +227,19 @@ function DoorForm({ door, saving, error, uncertain, onCancel, onSave }: {
           <label>Door ID<input value={door.id} disabled /></label>
           <label>Name *<input value={name} maxLength={80} disabled={saving} onChange={(event) => setName(event.target.value)} /></label>
           <label>Location<input value={location} maxLength={160} disabled={saving} onChange={(event) => setLocation(event.target.value)} /></label>
+          <label>Offline mode
+            <select value={offlineMode} disabled={saving} onChange={(event) => setOfflineMode(event.target.value as OfflineMode)}>
+              <option value="enabled">Allow offline access, flag it for review</option>
+              <option value="disabled">Refuse access while the door is offline</option>
+            </select>
+          </label>
+          <label>Signal threshold (dBm)
+            <input type="number" inputMode="numeric" min={RSSI_MIN} max={RSSI_MAX} step={1} value={rssi} disabled={saving}
+              onChange={(event) => setRssi(event.target.value)} />
+          </label>
+          <label>Power-loss behaviour<input value={door.failMode === "fail_secure" ? "Fail-secure (stays locked)" : "Fail-safe (unlocks)"} disabled /></label>
         </div>
+        <p className="required-note">{SYNC_NOTE} Power-loss behaviour is fixed by the lock wiring and awaits the advisor's decision (AD-T2).</p>
         {(validationError || error) && <div className="login-error" role="alert">{validationError || error}</div>}
         <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={cancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain || Object.keys(changes).length === 0}>{saving ? "Saving…" : "Save door"}</button></div>
       </form>

@@ -3,7 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DoorsView } from "./DoorsView";
 
-const door = { id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", status: "active" };
+const door = {
+  id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", status: "active",
+  offlineMode: "enabled", rssiThreshold: -70, failMode: "fail_secure",
+};
 const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
 const originalClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "close");
 const list = () => new Response(JSON.stringify({ data: [door], page: { nextCursor: null } }));
@@ -114,6 +117,40 @@ describe("DoorsView", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       `/api/v1/doors/${door.id}`, expect.objectContaining({ method: "DELETE" }),
     ));
+  });
+
+  it("shows each door's offline access and edits offline mode and the signal threshold", async () => {
+    const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) =>
+      init.method === "PATCH"
+        ? Promise.resolve(Response.json({ ...door, offlineMode: "disabled", rssiThreshold: -60 }))
+        : Promise.resolve(list()));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
+    const row = (await screen.findByText("Lab")).closest("tr");
+    if (!row) throw new Error("Door row not found");
+    expect(within(row).getByText("Allowed, flagged for review")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit door" });
+    expect(within(dialog).getByText(/Doors cannot sync yet/)).toBeTruthy();
+    expect((within(dialog).getByLabelText("Power-loss behaviour") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText("Offline mode"), { target: { value: "disabled" } });
+    fireEvent.change(within(dialog).getByLabelText("Signal threshold (dBm)"), { target: { value: "-60" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save door" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(`/api/v1/doors/${door.id}`, expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ offlineMode: "disabled", rssiThreshold: -60 }),
+    })));
+  });
+
+  it.each(["-101", "5", "-70.5", "", "abc"])("does not save a signal threshold of %j", async (value) => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(list()));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
+    await screen.findByText("Lab");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Signal threshold (dBm)"), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Save door" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Signal threshold must be a whole number");
+    expect(fetchMock.mock.calls.filter((call) => call[1].method === "PATCH")).toHaveLength(0);
   });
 
   it("prevents a retry after an uncertain deactivation until the list is refreshed", async () => {

@@ -1,14 +1,23 @@
 import { uuidPattern } from "./permissions";
 
 export type DoorStatus = "active" | "disabled" | "maintenance";
+export type OfflineMode = "enabled" | "disabled";
+export type FailMode = "fail_secure" | "fail_safe";
 export type Door = {
   id: string;
   name: string;
   location: string | null;
   deviceId: string | null;
   status: DoorStatus;
+  offlineMode: OfflineMode;
+  rssiThreshold: number;
+  failMode: FailMode;
 };
-export type DoorUpdate = { name?: string; location?: string };
+export type DoorUpdate = { name?: string; location?: string; offlineMode?: OfflineMode; rssiThreshold?: number };
+
+// Same range as the backend and the contract (`Door.rssiThreshold`, dBm).
+export const RSSI_MIN = -100;
+export const RSSI_MAX = 0;
 
 export class DoorApiError extends Error {
   constructor(message: string, readonly status?: number, readonly outcomeUnknown = false) {
@@ -25,10 +34,16 @@ function parseDoor(value: unknown): Door {
       typeof value.name !== "string" ||
       !(value.location === null || typeof value.location === "string") ||
       !(value.deviceId === null || typeof value.deviceId === "string") ||
-      (value.status !== "active" && value.status !== "disabled" && value.status !== "maintenance")) {
+      (value.status !== "active" && value.status !== "disabled" && value.status !== "maintenance") ||
+      (value.offlineMode !== "enabled" && value.offlineMode !== "disabled") ||
+      !Number.isInteger(value.rssiThreshold) || (value.rssiThreshold as number) < RSSI_MIN || (value.rssiThreshold as number) > RSSI_MAX ||
+      (value.failMode !== "fail_secure" && value.failMode !== "fail_safe")) {
     throw new DoorApiError("The server returned an invalid door.");
   }
-  return { id: value.id, name: value.name, location: value.location, deviceId: value.deviceId, status: value.status };
+  return {
+    id: value.id, name: value.name, location: value.location, deviceId: value.deviceId, status: value.status,
+    offlineMode: value.offlineMode, rssiThreshold: value.rssiThreshold as number, failMode: value.failMode,
+  };
 }
 
 async function request(token: string, path: string, method: "GET" | "PATCH" | "DELETE", body?: DoorUpdate, signal?: AbortSignal): Promise<Response> {
