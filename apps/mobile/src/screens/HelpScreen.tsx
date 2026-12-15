@@ -1,4 +1,5 @@
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { isBenchUnlockEnabled } from "../ble/benchUnlock";
 
 export function HelpScreen() {
   return (
@@ -9,7 +10,9 @@ export function HelpScreen() {
       {[
         ["1", "Turn on Bluetooth", "Keep Bluetooth enabled while you move to the door."],
         ["2", "Scan for devices", "Home searches for compatible access devices while the app is in use."],
-        ["3", "Unlocking is not available yet", "A discovered device does not prove access or open a door."],
+        isBenchUnlockEnabled()
+          ? ["3", "Connect and unlock", "Connect to the door, then tap Unlock. The door checks your access before it opens."]
+          : ["3", "Unlocking is not available in this build", "A discovered device does not prove access or open a door."],
       ].map(([number, title, description]) => (
         <View key={number} style={styles.stepCard}>
           <View style={styles.stepNumber}><Text style={styles.stepNumberText}>{number}</Text></View>

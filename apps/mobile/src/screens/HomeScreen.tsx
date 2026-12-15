@@ -123,13 +123,11 @@ export function HomeScreen({ navigation, route }: Props) {
         </View>
       </View>
 
-      <View style={styles.notice}>
-        <Text style={styles.noticeTitle}>{unlockEnabled ? "Bench testing only" : "Door unlocking is not available yet"}</Text>
-        <Text style={styles.noticeText}>
-          {unlockEnabled ? "Use only with the approved tabletop test setup. Connecting does not verify access." :
-            "Connecting does not verify access or open a door."}
-        </Text>
-      </View>
+      {!unlockEnabled && (
+        <View style={styles.notice}>
+          <Text style={styles.noticeTitle}>Door unlocking is not available in this build</Text>
+        </View>
+      )}
 
       {unlockState && (
         <View style={styles.connectionCard} accessibilityLiveRegion="polite">
@@ -230,7 +228,6 @@ const styles = StyleSheet.create({
   bluetoothText: { color: "#E5E7EB", fontSize: 12, fontWeight: "700" },
   notice: { borderRadius: 14, borderWidth: 1, borderColor: "#6B5325", backgroundColor: "#2A2415", marginTop: 18, padding: 14 },
   noticeTitle: { color: "#FBBF24", fontSize: 13, fontWeight: "800" },
-  noticeText: { color: "#D1D5DB", fontSize: 12, marginTop: 5 },
   connectionCard: { borderRadius: 14, borderWidth: 1, borderColor: "#4C3D76", backgroundColor: "#181423", marginTop: 16, padding: 14 },
   connectionTitle: { color: "#E5E7EB", fontSize: 14, fontWeight: "800" },
   connectionDetail: { color: "#D1D5DB", fontSize: 12, marginTop: 5 },
