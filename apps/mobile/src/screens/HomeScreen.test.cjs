@@ -187,6 +187,13 @@ test("keeps the unlock button disabled when the outcome is unknown but the write
 });
 
 // SW-T42: the bench screen shows the last unlock's timing so a tester can record it.
+test("shows no bench notice when unlock is enabled", () => {
+  const screen = createScreen("ios");
+  const text = JSON.stringify(screen.render());
+  assert.ok(!text.includes("Bench testing only"));
+  assert.ok(!text.includes("not available"));
+});
+
 test("shows the unlock timing line under the outcome", () => {
   const screen = createScreen("ios");
   const measurement = {

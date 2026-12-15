@@ -76,7 +76,10 @@ connection do not check access rights or authenticate the device.
 
 An experimental unlock flow is disabled by default. For an approved iOS
 tabletop test only, set `EXPO_PUBLIC_ENABLE_BENCH_UNLOCK=true` in the local
-`.env` and restart Expo. Do not enable it for an installed door. It checks the
+`.env` and restart Expo. Do not enable it for an installed door. With the flag
+on, Home shows the unlock controls without a warning banner, and Help describes
+the connect-and-unlock step; with it off, Home shows a one-line "not available in
+this build" note. The unlock flow checks the
 connected door's status and a fresh challenge, asks the authenticated backend
 for a credential, and sends it only after response notifications are reported
 enabled and the reported MTU can hold the response. A timeout, disconnect,
