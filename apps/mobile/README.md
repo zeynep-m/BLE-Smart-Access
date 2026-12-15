@@ -117,6 +117,17 @@ disconnected successfully. One subsequent authorized unlock reported
 solenoid remained disconnected. The firmware version and MTU for this repeat
 were not confirmed.
 
+On the same day the team ran several more unlocks from this app on an iPhone 13,
+with the 12 V solenoid both connected and disconnected; with it connected, a
+granted unlock retracted the bolt for 3 s. The door log (firmware `f79d009`) of
+three granted runs shows a negotiated MTU of 256, a 243-byte request received
+complete, and the `granted` notification sent 20 to 30 ms after the request
+arrived. From pressing Unlock, the door sent `granted` after 410 to 1050 ms;
+without the tester's pause between connecting and pressing Unlock, the door-side
+time from connection to `granted` was about 1.1 to 1.7 s. This leaves out the iOS
+connection setup and the notification reaching the phone, and the phone-side
+latency was not recorded.
+Details and the log excerpt: [bench-unlock-test-results.md](bench-unlock-test-results.md).
 ### Measuring unlock latency (SW-T42)
 
 After each bench unlock the result card shows one line such as
