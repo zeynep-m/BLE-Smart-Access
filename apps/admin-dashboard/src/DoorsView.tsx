@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  deactivateDoor, DoorApiError, listDoors, RSSI_MAX, RSSI_MIN, updateDoor,
+  activateDoor, deactivateDoor, DEVICE_ID_PATTERN, DoorApiError, listDoors, RSSI_MAX, RSSI_MIN, updateDoor,
   type Door, type DoorStatus, type DoorUpdate, type OfflineMode,
 } from "./doors";
 import { ModalDialog } from "./UsersView";
@@ -24,6 +24,7 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Door | null>(null);
   const [deactivating, setDeactivating] = useState<Door | null>(null);
+  const [activating, setActivating] = useState<Door | null>(null);
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -33,17 +34,18 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
   const cursor = cursors[cursors.length - 1];
 
   useLayoutEffect(() => {
-    if (!editing && !deactivating && returnFocus.current) {
+    if (!editing && !deactivating && !activating && returnFocus.current) {
       const target = returnFocus.current.isConnected ? returnFocus.current : refreshButton.current;
       target?.focus();
       returnFocus.current = null;
     }
-  }, [editing, deactivating]);
+  }, [editing, deactivating, activating]);
 
   useEffect(() => {
     if (!canEdit) {
       setEditing(null);
       setDeactivating(null);
+      setActivating(null);
     }
   }, [canEdit]);
 
@@ -87,6 +89,7 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
     if (uncertain) refresh();
     setEditing(null);
     setDeactivating(null);
+    setActivating(null);
   };
   const save = async (input: DoorUpdate) => {
     if (!editing || !canEdit || saving || uncertain) return;
@@ -118,6 +121,21 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
       setSaving(false);
     }
   };
+  const activate = async (deviceId: string) => {
+    if (!activating || !canEdit || saving || uncertain) return;
+    setSaving(true);
+    setActionError("");
+    try {
+      await activateDoor(token, activating.id, deviceId);
+      setActivating(null);
+      setMessage("Door activated.");
+      refresh();
+    } catch (failure) {
+      handleError(failure);
+    } finally {
+      setSaving(false);
+    }
+  };
   const openAction = (target: HTMLElement) => {
     returnFocus.current = target;
     setActionError("");
@@ -127,7 +145,7 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
   return (
     <main className="content">
       <section className="page-heading"><div><p className="eyebrow">DOOR MANAGEMENT</p><h2>Doors</h2></div></section>
-      <p className="read-only-note">Door registration and device provisioning are not available here yet.</p>
+      <p className="read-only-note">Door registration is not available here yet.</p>
       <form className="toolbar" aria-label="Door filters" onSubmit={(event) => {
         event.preventDefault();
         setCursors([null]);
@@ -155,7 +173,11 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
             <td><span className={`status ${door.status === "active" ? "active" : "inactive"}`}><span aria-hidden="true">●</span>{door.status === "active" ? "Active" : door.status === "disabled" ? "Inactive" : "Maintenance"}</span></td>
             <td>{canEdit ? <div className="row-actions">
               <button type="button" onClick={(event) => { openAction(event.currentTarget); setEditing(door); }}>Edit</button>
-              <button className="danger-link" type="button" onClick={(event) => { openAction(event.currentTarget); setDeactivating(door); }}>Deactivate</button>
+              {/* Deactivate while the door or its device is still active (a PATCH disable keeps the device);
+                  once both are off, the door can only come back with a newly provisioned device. */}
+              {door.status !== "disabled" || door.deviceActive
+                ? <button className="danger-link" type="button" onClick={(event) => { openAction(event.currentTarget); setDeactivating(door); }}>Deactivate</button>
+                : <button type="button" onClick={(event) => { openAction(event.currentTarget); setActivating(door); }}>Activate</button>}
             </div> : <span className="no-action">—</span>}</td>
           </tr>)}</tbody>
         </table>
@@ -164,7 +186,7 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
       </div>
       <footer className="table-footer">
         <span>{loading ? "Loading…" : `Showing ${doors.length} doors on this page`}</span>
-        <span><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
+        <span className="pager"><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
           {" "}Page {cursors.length}{" "}
           <button type="button" disabled={loading || !nextCursor} onClick={() => nextCursor && setCursors((value) => [...value, nextCursor])}>Next</button></span>
       </footer>
@@ -178,6 +200,7 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
           <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={close}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="danger-button" type="button" disabled={saving || uncertain} onClick={deactivate}>{saving ? "Deactivating…" : "Deactivate"}</button></div>
         </div>
       </ModalDialog>}
+      {canEdit && activating && <ActivateDialog key={activating.id} door={activating} saving={saving} error={actionError} uncertain={uncertain} onCancel={close} onActivate={activate} />}
       {message && <button className="toast" type="button" onClick={() => setMessage("")} aria-live="polite">✓ {message}</button>}
     </main>
   );
@@ -246,4 +269,34 @@ function DoorForm({ door, saving, error, uncertain, onCancel, onSave }: {
     </ModalDialog>
     {discardOpen && <ModalDialog labelId="discard-door-title" alert onCancel={() => setDiscardOpen(false)}><div className="modal confirm-modal"><div className="warning-icon">!</div><h2 id="discard-door-title">Discard changes?</h2><p>Your unsaved door changes will be lost.</p><div className="modal-actions"><button className="secondary-button" type="button" onClick={() => setDiscardOpen(false)}>Cancel</button><button className="danger-button" type="button" onClick={onCancel}>Discard changes</button></div></div></ModalDialog>}
   </>;
+}
+
+function ActivateDialog({ door, saving, error, uncertain, onCancel, onActivate }: {
+  door: Door; saving: boolean; error: string; uncertain: boolean;
+  onCancel: () => void; onActivate: (deviceId: string) => void;
+}) {
+  const [deviceId, setDeviceId] = useState("");
+  const [validationError, setValidationError] = useState("");
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (saving || uncertain) return;
+    const value = deviceId.trim().toUpperCase();
+    if (!DEVICE_ID_PATTERN.test(value)) setValidationError("Enter a device ID like ACD-0001.");
+    else if (value === door.deviceId) setValidationError("This device was revoked and cannot be reused. Enter the ID of a newly provisioned device.");
+    else {
+      setValidationError("");
+      onActivate(value);
+    }
+  };
+  return <ModalDialog labelId="activate-door-title" onCancel={onCancel} onBackdrop={onCancel}>
+    <form className="modal form-modal" onSubmit={submit} noValidate>
+      <div className="modal-header"><div><span className="breadcrumb">Doors / Activate door</span><h2 id="activate-door-title">Activate door?</h2></div><button className="icon-button" type="button" aria-label="Close" disabled={saving} onClick={onCancel}>×</button></div>
+      <p className="required-note">{door.name}'s previous device{door.deviceId ? ` (${door.deviceId})` : ""} was revoked and cannot be registered again. Activate the door with the ID of a newly provisioned device that holds this door's key.</p>
+      <div className="form-grid">
+        <label>New device ID *<input value={deviceId} placeholder="ACD-0001" maxLength={8} disabled={saving} onChange={(event) => { setDeviceId(event.target.value); setValidationError(""); }} /></label>
+      </div>
+      {(validationError || error) && <div className="login-error" role="alert">{validationError || error}</div>}
+      <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={onCancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain}>{saving ? "Activating…" : "Activate door"}</button></div>
+    </form>
+  </ModalDialog>;
 }

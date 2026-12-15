@@ -66,6 +66,9 @@ describe("door input", () => {
     });
     assert.equal(door.bleId, 19);
     assert.equal(door.deviceId, "ACD-0001");
+    assert.equal(door.deviceActive, true);
+    assert.equal(toApiDoor({ door_id: DOOR, device_ref: "ACD-0001", device_status: "revoked" }).deviceActive, false);
+    assert.equal(toApiDoor({ door_id: DOOR, device_ref: null, device_status: null }).deviceActive, false);
     assert.deepEqual(door.connectivity, { online: false, lastSyncAt: null, firmwareVersion: null });
   });
 });

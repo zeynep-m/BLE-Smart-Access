@@ -92,6 +92,8 @@ export function toApiDoor(row) {
     name: row.display_name,
     location: row.location_label,
     deviceId: row.device_ref,
+    // False when the door has no active device and deviceId names the last revoked one (or none).
+    deviceActive: row.device_status === "active",
     bleLocalName: row.device_ref,
     offlineMode: row.offline_mode,
     rssiThreshold: row.rssi_threshold,

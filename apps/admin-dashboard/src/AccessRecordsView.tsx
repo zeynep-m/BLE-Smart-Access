@@ -156,7 +156,7 @@ export function AccessRecordsView({ token, canReview = false, onUnauthorized }: 
       </div>
       <footer className="table-footer">
         <span>{loading ? "Loading…" : `Showing ${logs.length} records on this page`}</span>
-        <span><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
+        <span className="pager"><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
           {" "}Page {cursors.length}{" "}
           <button type="button" disabled={loading || !nextCursor} onClick={() => nextCursor && setCursors((value) => [...value, nextCursor])}>Next</button></span>
       </footer>

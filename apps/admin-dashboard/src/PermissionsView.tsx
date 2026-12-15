@@ -169,7 +169,7 @@ export function PermissionsView({ token, canEdit, onUnauthorized }: Props) {
       </div>
       <footer className="table-footer">
         <span>Showing {permissions.length} permissions on this page <button type="button" disabled={loading} onClick={refresh}>Refresh</button></span>
-        <span><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
+        <span className="pager"><button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
           {" "}Page {cursors.length}{" "}
           <button type="button" disabled={loading || !nextCursor} onClick={() => nextCursor && setCursors((value) => [...value, nextCursor])}>Next</button></span>
       </footer>
@@ -211,6 +211,8 @@ function PermissionForm({ token, saving, error, uncertain, onUnauthorized, onCan
   const [validUntil, setValidUntil] = useState("");
   const [validationError, setValidationError] = useState("");
   const [discard, setDiscard] = useState(false);
+  // A validation message describes the values at the last Save; clear it once the admin changes a field.
+  useEffect(() => { setValidationError(""); }, [user, door, validFrom, validUntil]);
   const userCursor = userCursors[userCursors.length - 1];
   const doorCursor = doorCursors[doorCursors.length - 1];
   const start = localDateTime(validFrom);
@@ -274,7 +276,7 @@ function PermissionForm({ token, saving, error, uncertain, onUnauthorized, onCan
               {user && !users.some((item) => item.id === user.id) && <option value={user.id}>{user.fullName} ({user.id})</option>}
               {users.map((item) => <option key={item.id} value={item.id}>{item.fullName} ({item.id})</option>)}
             </select></label>
-            <div><button type="button" disabled={saving || userLoading || userCursors.length === 1} onClick={() => setUserCursors((value) => value.slice(0, -1))}>Previous users</button>
+            <div className="pager"><button type="button" disabled={saving || userLoading || userCursors.length === 1} onClick={() => setUserCursors((value) => value.slice(0, -1))}>Previous users</button>
               {" "}Page {userCursors.length}{" "}<button type="button" disabled={saving || userLoading || !userNext} onClick={() => userNext && setUserCursors((value) => [...value, userNext])}>Next users</button>
               {userLoading && <span role="status"> Loading users…</span>}{userError && <div className="login-error" role="alert">{userError}</div>}</div>
             <label>Door *<select value={door?.id ?? ""} disabled={saving || doorLoading} onChange={(event) => setDoor(doors.find((item) => item.id === event.target.value) ?? null)}>
@@ -282,7 +284,7 @@ function PermissionForm({ token, saving, error, uncertain, onUnauthorized, onCan
               {door && !doors.some((item) => item.id === door.id) && <option value={door.id}>{door.name} ({door.id})</option>}
               {doors.filter((item) => item.status === "active").map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}
             </select></label>
-            <div><button type="button" disabled={saving || doorLoading || doorCursors.length === 1} onClick={() => setDoorCursors((value) => value.slice(0, -1))}>Previous doors</button>
+            <div className="pager"><button type="button" disabled={saving || doorLoading || doorCursors.length === 1} onClick={() => setDoorCursors((value) => value.slice(0, -1))}>Previous doors</button>
               {" "}Page {doorCursors.length}{" "}<button type="button" disabled={saving || doorLoading || !doorNext} onClick={() => doorNext && setDoorCursors((value) => [...value, doorNext])}>Next doors</button>
               {doorLoading && <span role="status"> Loading doors…</span>}{doorError && <div className="login-error" role="alert">{doorError}</div>}</div>
             {(userError || doorError) && <button className="secondary-button" type="button" onClick={() => setLookupRevision((value) => value + 1)}>Retry loading choices</button>}

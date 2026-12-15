@@ -8,12 +8,18 @@ export type Door = {
   name: string;
   location: string | null;
   deviceId: string | null;
+  // False once DELETE has revoked the device; a door disabled with PATCH keeps an active device.
+  deviceActive: boolean;
   status: DoorStatus;
   offlineMode: OfflineMode;
   rssiThreshold: number;
   failMode: FailMode;
 };
 export type DoorUpdate = { name?: string; location?: string; offlineMode?: OfflineMode; rssiThreshold?: number };
+type DoorActivation = { status: "active"; deviceId: string };
+
+// Same format as the backend's device ID check.
+export const DEVICE_ID_PATTERN = /^ACD-[0-9]{4}$/;
 
 // Same range as the backend and the contract (`Door.rssiThreshold`, dBm).
 export const RSSI_MIN = -100;
@@ -33,7 +39,7 @@ function parseDoor(value: unknown): Door {
   if (!isRecord(value) || typeof value.id !== "string" || !uuidPattern.test(value.id) ||
       typeof value.name !== "string" ||
       !(value.location === null || typeof value.location === "string") ||
-      !(value.deviceId === null || typeof value.deviceId === "string") ||
+      !(value.deviceId === null || typeof value.deviceId === "string") || typeof value.deviceActive !== "boolean" ||
       (value.status !== "active" && value.status !== "disabled" && value.status !== "maintenance") ||
       (value.offlineMode !== "enabled" && value.offlineMode !== "disabled") ||
       !Number.isInteger(value.rssiThreshold) || (value.rssiThreshold as number) < RSSI_MIN || (value.rssiThreshold as number) > RSSI_MAX ||
@@ -41,12 +47,12 @@ function parseDoor(value: unknown): Door {
     throw new DoorApiError("The server returned an invalid door.");
   }
   return {
-    id: value.id, name: value.name, location: value.location, deviceId: value.deviceId, status: value.status,
+    id: value.id, name: value.name, location: value.location, deviceId: value.deviceId, deviceActive: value.deviceActive, status: value.status,
     offlineMode: value.offlineMode, rssiThreshold: value.rssiThreshold as number, failMode: value.failMode,
   };
 }
 
-async function request(token: string, path: string, method: "GET" | "PATCH" | "DELETE", body?: DoorUpdate, signal?: AbortSignal): Promise<Response> {
+async function request(token: string, path: string, method: "GET" | "PATCH" | "DELETE", body?: DoorUpdate | DoorActivation, signal?: AbortSignal): Promise<Response> {
   const write = method !== "GET";
   let response: Response;
   try {
@@ -95,6 +101,26 @@ export async function listDoors(token: string, query: { search: string; status: 
 }
 
 export async function updateDoor(token: string, id: string, input: DoorUpdate): Promise<void> {
+  await patchDoor(token, id, input);
+}
+
+// Reactivates a door whose device was revoked. A revoked device cannot be registered again, so this
+// registers a new, provisioned device (PATCH with status and deviceId).
+export async function activateDoor(token: string, id: string, deviceId: string): Promise<void> {
+  try {
+    await patchDoor(token, id, { status: "active", deviceId });
+  } catch (error) {
+    if (error instanceof DoorApiError && error.status === 409) {
+      throw new DoorApiError("This device ID is already registered. A revoked device cannot be reused; enter the ID of a newly provisioned device.", 409);
+    }
+    if (error instanceof DoorApiError && error.status === 400) {
+      throw new DoorApiError("The server rejected the device ID. It must look like ACD-0001.", 400);
+    }
+    throw error;
+  }
+}
+
+async function patchDoor(token: string, id: string, input: DoorUpdate | DoorActivation): Promise<void> {
   const response = await request(token, `/api/v1/doors/${encodeURIComponent(id)}`, "PATCH", input);
   try {
     if (response.status !== 200) throw new DoorApiError("Unexpected response.");

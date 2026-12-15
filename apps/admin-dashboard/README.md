@@ -78,11 +78,15 @@ guarantee that an offline door immediately receives the change.
 The Doors page searches and filters the backend door list across all pages.
 Administrators can edit a door's name and location, or confirm deactivation.
 Deactivation revokes the registered device and outstanding credentials on the
-server, but may not immediately reach an offline door. Deactivation is also
-available for inactive doors because their registered device may still be active.
-A deactivated door
-requires device provisioning before reactivation.
-Registration, key handling, device replacement and reactivation are not
+server, but may not immediately reach an offline door. Deactivate stays
+available for an inactive door while its device is still active (a status change
+alone does not revoke the device; the API reports this as `deviceActive`).
+Once the door and its device are both off, the page offers Activate instead. A
+revoked device cannot be registered again, so Activate asks for the ID of a newly
+provisioned device (`ACD-0000` format) and sends `PATCH /doors/{id}` with
+`status: active` and that `deviceId`. Provisioning the board itself (flashing the
+door key) happens outside the dashboard.
+Registration, key handling and device replacement for an active door are not
 available in the dashboard pending a secure provisioning workflow. The Viewer
 preview hides modification controls; backend authorization remains mandatory.
 If a write cannot be confirmed, close the dialog and refresh before retrying.

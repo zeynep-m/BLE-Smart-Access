@@ -134,9 +134,9 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       assert.equal(res.headers.get("location"), `/api/v1/doors/${door.id}`);
       assert.deepEqual(
         { name: door.name, deviceId: door.deviceId, offlineMode: door.offlineMode, rssiThreshold: door.rssiThreshold,
-          failMode: door.failMode, status: door.status, online: door.connectivity.online },
+          failMode: door.failMode, status: door.status, online: door.connectivity.online, deviceActive: door.deviceActive },
         { name: `Lab ${tag}`, deviceId: deviceRef(0), offlineMode: "enabled", rssiThreshold: -70,
-          failMode: "fail_secure", status: "active", online: false },
+          failMode: "fail_secure", status: "active", online: false, deviceActive: true },
       );
       assert.equal(typeof door.bleId, "number");
       // Credential v1: the door key comes from CE for this bleId, is shown once and never stored.
@@ -257,9 +257,14 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
     test("get unknown door gives 404; DELETE disables, revokes device, is repeatable", async () => {
       assert.equal((await call("GET", `/api/v1/doors/${randomUUID()}`)).status, 404);
       assert.equal((await call("GET", "/api/v1/doors/not-a-uuid")).status, 404);
+      // A PATCH disable keeps the device active, so clients still offer DELETE (deviceActive).
+      const patched = await call("PATCH", `/api/v1/doors/${door.id}`, { body: { status: "disabled" } });
+      assert.equal(patched.status, 200);
+      assert.deepEqual([patched.body.status, patched.body.deviceActive], ["disabled", true]);
       assert.equal((await call("DELETE", `/api/v1/doors/${door.id}`)).status, 204);
       const after = await call("GET", `/api/v1/doors/${door.id}`);
       assert.equal(after.body.status, "disabled");
+      assert.equal(after.body.deviceActive, false);
       const disabled = await call("GET", `/api/v1/doors?q=${door.id}&status=disabled`);
       assert.ok(disabled.body.data.some((item) => item.id === door.id));
       const active = await call("GET", `/api/v1/doors?q=${door.id}&status=active`);
@@ -273,6 +278,7 @@ describe("doors, permissions and access logs (PostgreSQL)", { skip: !url && "TES
       const withDevice = await call("PATCH", `/api/v1/doors/${door.id}`, { body: { status: "active", deviceId: deviceRef(3) } });
       assert.equal(withDevice.status, 200);
       assert.equal(withDevice.body.deviceId, deviceRef(3));
+      assert.equal(withDevice.body.deviceActive, true);
       assert.equal((await call("DELETE", `/api/v1/doors/${door.id}`)).status, 204);
       assert.ok((await pool.query("SELECT 1 FROM admin_audit_events WHERE entity_id = $1 AND action_code = 'door.disable'",
         [door.id])).rowCount >= 1);

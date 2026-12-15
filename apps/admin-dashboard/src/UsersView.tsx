@@ -167,7 +167,7 @@ export function UsersView({ token, canEdit, onUnauthorized }: Props) {
       </div>
       <footer className="table-footer">
         <span>{loading ? "Loading…" : `Showing ${users.length} users on this page`}</span>
-        <span>
+        <span className="pager">
           <button type="button" disabled={loading || cursors.length === 1} onClick={() => setCursors((value) => value.slice(0, -1))}>Previous</button>
           {" "}Page {cursors.length}{" "}
           <button type="button" disabled={loading || !nextCursor} onClick={() => nextCursor && setCursors((value) => [...value, nextCursor])}>Next</button>

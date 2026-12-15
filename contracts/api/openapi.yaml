@@ -1723,7 +1723,7 @@ components:
     # ---- doors ----
     Door:
       type: object
-      required: [id, name, deviceId, offlineMode, rssiThreshold, failMode, status, createdAt, updatedAt]
+      required: [id, name, deviceId, deviceActive, offlineMode, rssiThreshold, failMode, status, createdAt, updatedAt]
       properties:
         id: { type: string, format: uuid }
         bleId: { $ref: '#/components/schemas/BleId' }
@@ -1739,6 +1739,14 @@ components:
             new row; older rows stay in `door_devices` as history and the change is written to
             `admin_audit_events`. The door keeps its `id`, `bleId` and permissions. [OPEN] A device history
             route (`GET /doors/{doorId}/devices`) is not part of this version.
+            When the door has no active device (after `DELETE /doors/{doorId}`), this is the most recently
+            revoked device and `deviceActive` is false.
+        deviceActive:
+          type: boolean
+          description: |
+            True when `deviceId` is the door's active device. A door disabled with `PATCH` keeps its active
+            device until `DELETE /doors/{doorId}` revokes it, so clients offer deactivation while this is true.
+            A revoked device cannot be registered again; reactivating a door needs a new `deviceId`.
         bleLocalName:
           type: string
           description: BLE advertised name the app scans for. [OPEN] SW-T5/EEE-T3.
