@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deactivateDoor, listDoors, updateDoor } from "./doors";
 
-const door = { id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", status: "active" };
+const door = {
+  id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", status: "active",
+  offlineMode: "enabled", rssiThreshold: -70, failMode: "fail_secure",
+};
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -26,6 +29,25 @@ describe("doors API", () => {
       .mockRejectedValueOnce(new TypeError("network error")));
     await expect(updateDoor("token", door.id, { name: "Lab 2" })).rejects.toMatchObject({ outcomeUnknown: true });
     await expect(deactivateDoor("token", door.id)).rejects.toMatchObject({ outcomeUnknown: true });
+  });
+
+  it("rejects doors whose settings are missing or out of range", async () => {
+    for (const bad of [
+      { offlineMode: undefined }, { offlineMode: "allow" }, { rssiThreshold: -101 }, { rssiThreshold: 1 },
+      { rssiThreshold: -70.5 }, { rssiThreshold: "-70" }, { failMode: "open" },
+    ]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: [{ ...door, ...bad }], page: { nextCursor: null } })));
+      await expect(listDoors("token", { search: "", status: "", cursor: null }), JSON.stringify(bad)).rejects.toThrow("invalid door");
+    }
+  });
+
+  it("sends offline mode and the signal threshold in a door update", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ ...door, offlineMode: "disabled", rssiThreshold: -60 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await updateDoor("token", door.id, { offlineMode: "disabled", rssiThreshold: -60 });
+    expect(fetchMock).toHaveBeenCalledWith(`/api/v1/doors/${door.id}`, expect.objectContaining({
+      method: "PATCH", body: JSON.stringify({ offlineMode: "disabled", rssiThreshold: -60 }),
+    }));
   });
 
   it("rejects malformed lists and propagates authorization errors", async () => {

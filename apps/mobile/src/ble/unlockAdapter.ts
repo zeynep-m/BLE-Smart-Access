@@ -6,7 +6,7 @@ import {
   ACCESS_SERVICE_UUID,
 } from "./constants";
 import { readDeviceStatus, readFreshChallenge } from "./identity";
-import { unlockDoor, type UnlockOutcome } from "./unlock";
+import { unlockDoor, type UnlockOutcome, type UnlockTiming } from "./unlock";
 
 type Post = (path: string, body: unknown, signal?: AbortSignal) => Promise<Response>;
 const READY_TIMEOUT_MS = 5_000;
@@ -25,13 +25,17 @@ export function unlockConnectedDoor(
   post: Post,
   signal: AbortSignal,
   onPendingWrite?: (outcome: UnlockOutcome) => void,
+  onTiming?: (timing: UnlockTiming) => void,
 ) {
+  // The MTU read before sending (below) is added to the SW-T42 timing so a bench run records it (OQ-7).
+  let mtu: number | null = null;
   return unlockDoor(doorBleId, signal, {
     onPendingWrite,
+    onTiming: onTiming && ((timing) => onTiming({ ...timing, mtu })),
     readStatus: () => readDeviceStatus(device, doorBleId),
     readChallenge: () => readFreshChallenge(device),
-    issue: (id, challenge, issueSignal) =>
-      post("/access/credentials", { doorId: id, deviceChallenge: challenge }, issueSignal),
+    issue: (id, challenge, requestId, issueSignal) =>
+      post("/access/credentials", { doorId: id, deviceChallenge: challenge, requestId }, issueSignal),
     requestId: () => uuid.v4(),
     subscribe: (onValue, onError) => {
       const monitor = device.monitorCharacteristicForService(
@@ -59,6 +63,7 @@ export function unlockConnectedDoor(
             await Promise.race([
               (async () => {
                 const devices = await manager.devices([device.id]);
+                mtu = typeof devices[0]?.mtu === "number" ? devices[0].mtu : null;
                 if (!devices[0] || devices[0].mtu < RESPONSE_BYTES + 3) {
                   throw new Error("BLE MTU cannot hold a response");
                 }

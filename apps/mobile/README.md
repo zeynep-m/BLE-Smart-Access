@@ -81,14 +81,23 @@ connected door's status and a fresh challenge, asks the authenticated backend
 for a credential, and sends it only after response notifications are reported
 enabled and the reported MTU can hold the response. A timeout, disconnect,
 write error, or ambiguous response after sending is shown as an unknown outcome;
-the app never retries automatically. If a Bluetooth write is still pending when
+the app never retries anything after the write has started. Before that, the
+credential request alone is retried (SW-T40) with the same `requestId` and
+challenge after a network error, a timeout, `5xx` or `429`: up to 3 attempts
+(0.5 s and 1.5 s apart, `Retry-After` honoured), at most 30 s after the
+challenge was read, and not after the BLE connection or its notifications fail.
+The backend answers a retry with the credential it already issued, so a lost
+response no longer means waiting a minute. If no attempt reached the server,
+the outcome is "Connection needed": the phone must be online to get a door key
+(ADR-0003, nothing is stored on the phone for offline use). If a Bluetooth write is still pending when
 the outcome becomes unknown, another attempt or connection is blocked until the
 write settles, including during app Bluetooth cleanup. If it never finishes,
 stop testing and check the door. On iOS, terminal outcomes are announced
 for VoiceOver when Home is focused and the app is in the foreground. A new
 connection waits for any in-progress unlock to settle and clears the previous result. Credentials and challenges are
 not stored or logged. The backend can block another issuance while the previous
-credential is outstanding, even after a confirmed unlock. Until device log sync
+credential is outstanding, even after a confirmed unlock (a retry of the same
+attempt is the exception). Until device log sync
 is available, this can mean waiting for the credential to expire (currently
 about a minute).
 
@@ -119,6 +128,32 @@ time from connection to `granted` was about 1.1 to 1.7 s. This leaves out the iO
 connection setup and the notification reaching the phone, and the phone-side
 latency was not recorded.
 Details and the log excerpt: [bench-unlock-test-results.md](bench-unlock-test-results.md).
+### Measuring unlock latency (SW-T42)
+
+After each bench unlock the result card shows one line such as
+`Timing: end-to-end 1540 ms = connect 900 ms + unlock 640 ms (key 120 ms, door 370 ms, MTU 256).`
+and the app logs the same numbers as `[SW-T42] unlock timing {...}`. The fields are:
+
+- `connect`: from pressing Connect until the door is connected and its status
+  and a challenge were read (BLE connection and GATT discovery);
+- `unlock`: from pressing Unlock until the door's result notification arrives;
+- `key`: the `POST /access/credentials` request (backend + CE), with the number
+  of tries when SW-T40 retried it;
+- `door`: from starting the BLE write until the door's `unlock_result`. The
+  firmware sends `granted` only after it has switched the relay on, so for a
+  granted result this ends at the hardware unlock signal;
+- `MTU`: the MTU iOS reported for this connection, read before the request is
+  sent (OQ-7). It is missing if the unlock stopped before that check.
+
+The project target is under 2 s from BLE discovery to the unlock signal.
+Report `end-to-end` (connect + unlock) against it: it starts when Connect is
+pressed on a door the scan has already found and ends at the door's unlock
+signal. It leaves out the scan until the door's advertisement is first seen
+and the time the tester takes between pressing Connect and Unlock; note both
+when reporting. Report `unlock` alone for a phone that is already connected. Record
+each run (phone model, build, firmware commit, backend URL, distance, result),
+for example 20 granted runs, and report the median and the slowest run. A run
+that ends `unknown` or `denied` is reported separately, not as a fast success.
 
 Access History loads the signed-in user's records from `/me/access-logs`.
 Credential decisions and door events are labeled separately; a credential grant

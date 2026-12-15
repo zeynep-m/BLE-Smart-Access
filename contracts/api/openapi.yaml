@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BLE Smart Access System - Backend REST API
-  version: 0.3.5-draft
+  version: 0.3.6-draft
   summary: SW-T4 deliverable. REST API contract and JSON payload schemas for the Node.js/Express backend.
   description: |
     Contract between the Node.js backend and its clients: the React Native iOS app,
@@ -23,6 +23,12 @@ info:
     - `Door.deviceId` is the door's current active device; replacement and history are documented,
       and `DoorUpdate` accepts `deviceId` to replace the device.
     - Local server is plain `http://localhost:3000`; HTTPS applies to shared/demo servers.
+
+    Changes in 0.3.6 (SW-T40, retrying a credential request):
+    - `CredentialRequest.requestId` (optional UUID): a retry with the same `requestId`, door and challenge gets the
+      credential it was already issued (`201`, same body) while that credential is still issued and unexpired,
+      instead of `OUTSTANDING_CREDENTIAL`. No new decision is recorded. Without `requestId` nothing changes.
+    - `503`: the app may retry; there is no offline grant on the phone (ADR-0003: nothing is pre-issued).
 
     Changes in 0.3.5 (access logs show credential decisions):
     - `GET /access-logs`, `GET /access-logs/{logId}` and the live stream include `source: issuance` entries
@@ -806,6 +812,12 @@ paths:
         One-outstanding-credential rule (CE-T3): while the user holds an unexpired credential (60 s), a new
         request is denied with `OUTSTANDING_CREDENTIAL`. [OPEN] OQ-1: walking to a second door within 60 s.
 
+        Retry (SW-T40): when the response is lost (network drop, timeout, `5xx`), the app sends the same body again
+        with the same `requestId`. If that request was granted and the credential is still issued and unexpired,
+        the same `201` body is returned (no new decision row); otherwise the request is decided as new. A retry
+        with another `requestId` or challenge is a new request and gets `OUTSTANDING_CREDENTIAL`. Remembered in
+        the backend's memory until the credential expires; after a backend restart a retry gets the normal answer.
+
         Only for the mobile app: a dashboard token gets 403 with an `Error` body. An unknown door is
         `403 DOOR_UNKNOWN`. Every call, granted or denied, is recorded in `access_decisions` and shown in
         `GET /access-logs` as `source: issuance` (`dec-<n>`).
@@ -833,7 +845,9 @@ paths:
                   - $ref: '#/components/schemas/Error'
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '503':
-          description: Policy Engine unreachable or answered outside the contract. The app may fall back to an offline grant if the door allows it (CE-T4).
+          description: |
+            Policy Engine unreachable or answered outside the contract. Nothing was issued. The app may retry with
+            the same `requestId`; there is no offline grant on the phone (ADR-0003, the phone needs a connection).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1085,7 +1099,10 @@ paths:
     post:
       tags: [Logs]
       summary: Review an entry that was approved offline (admin)
-      description: The hybrid policy (AD-T1) requires every offline-approved access to be reviewed.
+      description: |
+        The hybrid policy (AD-T1) requires every offline-approved access to be reviewed. Admin only (dashboard
+        token). Each entry is reviewed once; the result shows as `reviewStatus` (`approved` or `flagged`) and
+        `reviewedBy`. The note is stored with the review (and in the admin audit log) but not returned.
       parameters:
         - $ref: '#/components/parameters/LogId'
       requestBody:
@@ -1106,11 +1123,12 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AccessLog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
-          description: Entry does not require review (not an offline grant) or was already reviewed
+          description: Entry does not require review (not an offline grant, or a `dec-<n>` decision) or was already reviewed
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1903,6 +1921,13 @@ components:
           maximum: 20
           description: RSSI seen by the phone, for logging only. The door makes the proximity decision.
           example: -58
+        requestId:
+          type: string
+          format: uuid
+          description: |
+            Optional, chosen by the app for one unlock attempt (SW-T40). Send the same value when retrying a request
+            whose response was lost; see the retry rule on `POST /access/credentials`.
+          example: 3f2b8c1e-7a4d-4e2b-9c1a-5d6e7f8a9b0c
     AccessCredential:
       type: object
       description: |

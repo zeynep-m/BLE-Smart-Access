@@ -5,31 +5,38 @@
 // event_id is CE's uuid5("<device_id>:<seq>"), unique even when a door's device is replaced and its sequence
 // starts again (review of PR #36); the door's own counter stays in `seq`.
 // riskScore is the latest score of the row from risk_scores (SW-T33; decisions too, migration 0012).
-import { ApiError, notFound } from "../auth/errors.js";
+import { ApiError, conflict, notFound, validationFailed } from "../auth/errors.js";
 import { sendError, sendJson } from "../auth/http.js";
 import { requireAuth } from "../auth/middleware.js";
-import { iso, params } from "../lib/db.js";
-import { cursorTime, decisionSeqOf, encodeCursor, isUuid, readQuery } from "../lib/query.js";
+import { inTransaction, iso, params, writeAudit } from "../lib/db.js";
+import { cursorTime, decisionSeqOf, encodeCursor, isUuid, readQuery, rejectUnknown } from "../lib/query.js";
 
 const DOOR_LOG_ID = /^evt-([0-9a-f-]{36})$/;
 
-// One row shape for both sources, alias `l`. `event_id` is the row's UUID (event_id or decision_id),
-// so keyset cursors and the live stream work the same for both.
+// One row shape for both sources: every query below selects these column lists (alias `e` for access_events,
+// `a` for access_decisions), so a new column is added in one place for all paths (review of PR #107).
+// `event_id` is the row's UUID (event_id or decision_id), so keyset cursors and the live stream work the same for both.
+const DEVICE_COLUMNS = `'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
+  e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
+  e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id, e.review_result`;
+const ISSUANCE_COLUMNS = `'issuance'::text AS source, a.decision_id AS event_id, a.decision_seq, a.door_id,
+  NULL::bigint AS device_sequence, a.user_id, a.credential_id AS credential_ref, a.decision, a.reason_code,
+  a.evaluated_at AS occurred_at_device, a.created_at AS received_at_server, 'server_clock'::text AS time_source,
+  a.client_rssi AS rssi_dbm, false AS offline_review_required, NULL::timestamptz AS reviewed_at,
+  NULL::uuid AS reviewed_by_user_id, NULL::text AS review_result`;
+
+// Alias `l`.
 export const LOG_SELECT = `
   SELECT l.*, ${cursorTime("l.occurred_at_device")} AS cursor_time,
          (to_jsonb(d) -> 'ble_id')::bigint AS door_ble_id, d.display_name AS door_name, u.display_name AS user_name
   FROM (
-    SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
-           e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
-           e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id, r.score AS risk_score
+    SELECT ${DEVICE_COLUMNS}, r.score AS risk_score
     FROM access_events e
     LEFT JOIN LATERAL (
       SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
     ) r ON true
     UNION ALL
-    SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
-           a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
-           'server_clock'::text, a.client_rssi, false, NULL::timestamptz, NULL::uuid, ra.score
+    SELECT ${ISSUANCE_COLUMNS}, ra.score AS risk_score
     FROM access_decisions a
     LEFT JOIN LATERAL (
       SELECT score FROM risk_scores rs WHERE rs.decision_id = a.decision_id ORDER BY rs.scored_at DESC, rs.received_at DESC LIMIT 1
@@ -39,24 +46,20 @@ export const LOG_SELECT = `
   LEFT JOIN users u ON u.user_id = l.user_id`;
 
 const LOG_CANDIDATES = `
-  SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
-         e.user_id, e.credential_ref AS credential_ref, e.decision, e.reason_code, e.occurred_at_device,
-         e.received_at_server, e.time_source, e.rssi_dbm AS rssi_dbm, e.offline_review_required, e.reviewed_at,
-         e.reviewed_by_user_id
-  FROM access_events e
+  SELECT ${DEVICE_COLUMNS} FROM access_events e
   UNION ALL
-  SELECT 'issuance'::text, a.decision_id, a.decision_seq, a.door_id, NULL::bigint,
-         a.user_id, a.credential_id, a.decision, a.reason_code, a.evaluated_at, a.created_at,
-         'server_clock'::text, a.client_rssi, false, NULL::timestamptz, NULL::uuid
-  FROM access_decisions a`;
+  SELECT ${ISSUANCE_COLUMNS} FROM access_decisions a`;
 
-// Offline grants need a review (ADR-0003); `flagged` is not stored yet. Issuance rows never need one.
+// Offline grants need a review (ADR-0003); the admin approves or flags them (POST /access-logs/{logId}/review,
+// migration 0014). Issuance rows never need one.
 const reviewStatus = (row) =>
-  !row.offline_review_required ? "not_required" : row.reviewed_at ? "approved" : "pending";
+  !row.offline_review_required ? "not_required" : !row.reviewed_at ? "pending"
+    : row.review_result === "flagged" ? "flagged" : "approved";
 const REVIEW_SQL = {
   not_required: "NOT l.offline_review_required",
   pending: "l.offline_review_required AND l.reviewed_at IS NULL",
-  approved: "l.offline_review_required AND l.reviewed_at IS NOT NULL",
+  approved: "l.offline_review_required AND l.reviewed_at IS NOT NULL AND l.review_result = 'approved'",
+  flagged: "l.offline_review_required AND l.reviewed_at IS NOT NULL AND l.review_result = 'flagged'",
 };
 
 export function toApiLog(row) {
@@ -114,8 +117,6 @@ export const isLogId = (value) => eventIdOf(value) !== null || decisionSeqOf(val
 
 // filters: { from, to, userId, doorId, decision, source, reviewStatus, minRiskScore } (null = no filter)
 async function listLogs(pool, q) {
-  const empty = { data: [], page: { limit: q.limit, nextCursor: null } };
-  if (q.reviewStatus === "flagged") return empty; // not stored yet
   const p = params();
   const where = [];
   if (q.minRiskScore == null) {
@@ -156,7 +157,7 @@ async function listLogs(pool, q) {
   } else {
     const sourceWhere = (source, alias, timeColumn, idColumn) => {
       if (q.source && q.source !== source) return "WHERE false";
-      if (source === "issuance" && ["pending", "approved"].includes(q.reviewStatus)) return "WHERE false";
+      if (source === "issuance" && ["pending", "approved", "flagged"].includes(q.reviewStatus)) return "WHERE false";
       const filters = [];
       if (q.cursor) {
         filters.push(`(${timeColumn}, ${idColumn}) < (${p.add(q.cursor.time)}::timestamptz, ${p.add(q.cursor.id)}::uuid)`);
@@ -166,9 +167,7 @@ async function listLogs(pool, q) {
       if (q.userId) filters.push(`${alias}.user_id = ${p.add(q.userId)}`);
       if (q.doorId) filters.push(`${alias}.door_id = ${p.add(q.doorId)}`);
       if (q.decision) filters.push(`${alias}.decision = ${p.add(q.decision.toLowerCase())}`);
-      if (q.reviewStatus === "not_required" && source === "device") {
-        filters.push(REVIEW_SQL.not_required.replaceAll("l.", `${alias}.`));
-      } else if (q.reviewStatus && source === "device") {
+      if (q.reviewStatus && source === "device") {
         filters.push(REVIEW_SQL[q.reviewStatus].replaceAll("l.", `${alias}.`));
       }
       return filters.length ? `WHERE ${filters.join(" AND ")}` : "";
@@ -178,10 +177,7 @@ async function listLogs(pool, q) {
     const minRiskScore = p.add(q.minRiskScore);
     const limit = p.add(q.limit + 1);
     select = `WITH device_page AS MATERIALIZED (
-         SELECT 'device'::text AS source, e.event_id, NULL::bigint AS decision_seq, e.door_id, e.device_sequence,
-                e.user_id, e.credential_ref, e.decision, e.reason_code, e.occurred_at_device, e.received_at_server,
-                e.time_source, e.rssi_dbm, e.offline_review_required, e.reviewed_at, e.reviewed_by_user_id,
-                latest.score AS risk_score
+         SELECT ${DEVICE_COLUMNS}, latest.score AS risk_score
          FROM access_events e
          JOIN LATERAL (
            SELECT score FROM risk_scores rs WHERE rs.event_id = e.event_id
@@ -191,11 +187,7 @@ async function listLogs(pool, q) {
          ORDER BY e.occurred_at_device DESC, e.event_id DESC LIMIT ${limit}
        ),
        issuance_page AS MATERIALIZED (
-         SELECT 'issuance'::text AS source, a.decision_id AS event_id, a.decision_seq, a.door_id, NULL::bigint AS device_sequence,
-                a.user_id, a.credential_id AS credential_ref, a.decision, a.reason_code, a.evaluated_at AS occurred_at_device,
-                a.created_at AS received_at_server, 'server_clock'::text AS time_source, a.client_rssi AS rssi_dbm,
-                false AS offline_review_required, NULL::timestamptz AS reviewed_at, NULL::uuid AS reviewed_by_user_id,
-                latest.score AS risk_score
+         SELECT ${ISSUANCE_COLUMNS}, latest.score AS risk_score
          FROM access_decisions a
          JOIN LATERAL (
            SELECT score FROM risk_scores rs WHERE rs.decision_id = a.decision_id
@@ -233,8 +225,68 @@ async function listLogs(pool, q) {
   };
 }
 
+const REVIEW_RESULTS = ["approved", "flagged"];
+const REVIEW_NOTE_MAX = 500;
+
+// Body of POST /access-logs/{logId}/review: { reviewStatus: "approved" | "flagged", note?: string (<= 500) }.
+export function validateReview(body) {
+  const details = [];
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw validationFailed([{ field: "body", issue: "must be an object" }]);
+  }
+  if (!REVIEW_RESULTS.includes(body.reviewStatus)) {
+    details.push({ field: "reviewStatus", issue: "must be approved or flagged" });
+  }
+  if ("note" in body && !(typeof body.note === "string" && [...body.note].length <= REVIEW_NOTE_MAX)) {
+    details.push({ field: "note", issue: `must be a string of at most ${REVIEW_NOTE_MAX} characters` });
+  }
+  rejectUnknown(body, ["reviewStatus", "note"], details);
+  if (details.length) throw validationFailed(details);
+  const note = typeof body.note === "string" && body.note.trim() ? body.note.trim() : null;
+  return { result: body.reviewStatus, note };
+}
+
+const DEVICE_LOG = `${LOG_SELECT} WHERE l.source = 'device' AND l.event_id = $1`;
+
 export function createAccessLogHandlers({ pool }) {
   return {
+    actions: {
+      // POST /access-logs/{logId}/review (admin only: the router gives service tokens no write scope).
+      // An offline grant at the door (ADR-0003) is reviewed once: approved or flagged, with an optional note.
+      async review({ id, body, actor }) {
+        const eventId = eventIdOf(id);
+        const decisionSeq = decisionSeqOf(id);
+        if (!eventId && !decisionSeq) throw notFound("Log entry not found");
+        const { result, note } = validateReview(body);
+        if (decisionSeq) {
+          // Credential decisions are made online by the backend: they never need a review.
+          const { rowCount } = await pool.query("SELECT 1 FROM access_decisions WHERE decision_seq = $1", [decisionSeq]);
+          if (!rowCount) throw notFound("Log entry not found");
+          throw conflict("This entry does not require a review");
+        }
+        await inTransaction(pool, async (client) => {
+          const { rows: [row] } = await client.query(
+            "SELECT offline_review_required, reviewed_at FROM access_events WHERE event_id = $1 FOR UPDATE",
+            [eventId],
+          );
+          if (!row) throw notFound("Log entry not found");
+          if (!row.offline_review_required) throw conflict("This entry does not require a review");
+          if (row.reviewed_at) throw conflict("This entry was already reviewed");
+          await client.query(
+            `UPDATE access_events SET reviewed_at = now(), reviewed_by_user_id = $2, review_result = $3, review_note = $4
+             WHERE event_id = $1`,
+            [eventId, actor.id, result, note],
+          );
+          await writeAudit(client, {
+            actorUserId: actor.id, action: "access_log.review", entityType: "access_event", entityId: eventId,
+            details: { reviewStatus: result, ...(note ? { note } : {}) },
+          });
+        });
+        const { rows } = await pool.query(DEVICE_LOG, [eventId]);
+        return { body: toApiLog(rows[0]) };
+      },
+    },
+
     async list({ query }) {
       const q = readQuery(query, {
         from: "timestamp",

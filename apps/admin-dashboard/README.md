@@ -114,7 +114,12 @@ succeeded: close the dialog and refresh before retrying.
 
 The Access Records page reads `/api/v1/access-logs` using the signed-in
 administrator's token. Filters use user and door UUIDs, a local calendar date,
-and result; records are paginated and read-only. Date filters use the backend's
+result and review status; records are paginated and cannot be edited. Door events
+that were approved while the door was offline show "Needs review" (ADR-0003). In
+their details, administrators can approve or flag them with an optional note
+(up to 500 characters) through `POST /api/v1/access-logs/{logId}/review`. The
+backend endpoint is tracked in #115; until it is merged, a review fails with an
+error and nothing is saved. Date filters use the backend's
 recorded time, which can be the receipt time for a recovered door event. Entries whose access time is
 unknown are labelled with their receipt time rather than presented as exact.
 Live access-log and risk changes trigger a reload of the current page. The

@@ -77,7 +77,7 @@ function createScreen(platform) {
     return exports.HomeScreen({ navigation: {}, route: { params: { user: { fullName: "Test", email: "test@example.com" } } } });
   };
   return {
-    announcements, feedback, render,
+    announcements, feedback, render, exports,
     setConnectionState: (value) => { connection = value; },
     setOutcome: (outcome) => { unlockState = outcome; },
     setBusy: (value) => { unlockBusy = value; },
@@ -94,17 +94,17 @@ test("iOS announces each terminal outcome with its title and detail, not progres
   assert.deepEqual(screen.announcements, []);
   for (const [kind, title] of [
     ["granted", "Device reported unlock"], ["denied", "Access denied"],
-    ["error", "Unlock unavailable"], ["unknown", "Outcome unknown"],
+    ["error", "Unlock unavailable"], ["unknown", "Outcome unknown"], ["offline", "Connection needed"],
   ]) {
     screen.setOutcome({ kind, message: "Check the door before trying again." });
     screen.render();
     screen.render();
     assert.equal(screen.announcements.at(-1), `${title}. Check the door before trying again.`);
   }
-  assert.equal(screen.announcements.length, 4);
+  assert.equal(screen.announcements.length, 5);
   screen.setOutcome({ kind: "unknown", message: "Check the door before trying again." });
   screen.render();
-  assert.equal(screen.announcements.length, 5);
+  assert.equal(screen.announcements.length, 6);
 });
 
 test("reports connection transitions and gives feedback only while Home is active", () => {
@@ -184,4 +184,24 @@ test("keeps the unlock button disabled when the outcome is unknown but the write
   assert.ok(button);
   assert.equal(button.props.disabled, true);
   assert.equal(button.props.accessibilityState.disabled, true);
+});
+
+// SW-T42: the bench screen shows the last unlock's timing so a tester can record it.
+test("shows the unlock timing line under the outcome", () => {
+  const screen = createScreen("ios");
+  const measurement = {
+    outcome: "granted", totalMs: 640, notifyReadyMs: 40, statusMs: 60, challengeMs: 50, credentialMs: 120,
+    credentialAttempts: 1, resultMs: 370, connectMs: 900,
+  };
+  assert.equal(screen.exports.timingText(measurement),
+    "Timing: end-to-end 1540 ms = connect 900 ms + unlock 640 ms (key 120 ms, door 370 ms).");
+  assert.equal(screen.exports.timingText({ ...measurement, credentialAttempts: 2, resultMs: null, connectMs: null }),
+    "Timing: end-to-end n/a = connect n/a + unlock 640 ms (key 120 ms, 2 tries, door n/a).");
+  assert.equal(screen.exports.timingText({ ...measurement, mtu: 256 }),
+    "Timing: end-to-end 1540 ms = connect 900 ms + unlock 640 ms (key 120 ms, door 370 ms, MTU 256).");
+  screen.setOutcome({ kind: "granted", message: "Reported", measurement });
+  const text = JSON.stringify(screen.render());
+  assert.ok(text.includes("Timing: end-to-end 1540 ms"));
+  screen.setOutcome({ kind: "granted", message: "Reported" });
+  assert.ok(!JSON.stringify(screen.render()).includes("Timing:"));
 });

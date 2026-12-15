@@ -276,7 +276,7 @@ export function App() {
         ) : activePage === "permissions" ? (
           <PermissionsView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : activePage === "records" ? (
-          <AccessRecordsView token={session.accessToken} onUnauthorized={handleUnauthorized} />
+          <AccessRecordsView token={session.accessToken} canReview={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         ) : (
           <UsersView token={session.accessToken} canEdit={role === "Administrator"} onUnauthorized={handleUnauthorized} />
         )}
