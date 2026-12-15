@@ -23,6 +23,7 @@
 #include "access_log.h"
 #include "challenge.h"
 #include "unlock_req.h"
+#include "door_sync.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "DOOR_GATT";
@@ -205,7 +206,7 @@ handle_unlock_request(uint16_t conn_handle, struct os_mbuf *om)
 
     xSemaphoreTake(s_door_lock, portMAX_DELAY);
     challenge_refresh(&s_challenge_schedule, &s_door);
-    r = ce_verify(&s_door, s_ureq.cred, sizeof s_ureq.cred, rssi, CE_SYNC_NEVER, &ids);
+    r = ce_verify(&s_door, s_ureq.cred, sizeof s_ureq.cred, rssi, door_sync_age_ms(), &ids);
     xSemaphoreGive(s_door_lock);
 
     ESP_LOGI(TAG, "ce_verify reason=%d rssi=%d dBm user=%" PRIu32 " offline=%d",
@@ -333,6 +334,7 @@ gatt_svr_init(void)
     ce_door_init(&s_door, door_cfg()->door_ble_id, door_cfg()->door_key,
                  RSSI_THRESHOLD_DBM, OFFLINE_DENY, MAX_SYNC_AGE_MS);
     ce_set_revoked(&s_door, 0, NULL, 0);
+    door_sync_restore(&s_door);   /* last accepted revocation list (Wi-Fi sync), if any */
 #if CONFIG_DOOR_DEV_ALLOW_UNSYNCED
     ESP_LOGW(TAG, "TEST BUILD: unlocks allowed without a revocation sync (DOOR_DEV_ALLOW_UNSYNCED)");
 #else
@@ -341,4 +343,21 @@ gatt_svr_init(void)
 
     challenge_init(&s_challenge_schedule, &s_door);
     return 0;
+}
+
+/* For door_sync.c: the same door state and lock the unlock path uses. */
+ce_door_t *
+gatt_door_state(void)
+{
+    return &s_door;
+}
+
+void
+gatt_door_lock(bool take)
+{
+    if (take) {
+        xSemaphoreTake(s_door_lock, portMAX_DELAY);
+    } else {
+        xSemaphoreGive(s_door_lock);
+    }
 }
