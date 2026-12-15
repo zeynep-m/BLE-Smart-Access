@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DoorsView } from "./DoorsView";
 
 const door = {
-  id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", status: "active",
+  id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", deviceActive: true, status: "active",
   offlineMode: "enabled", rssiThreshold: -70, failMode: "fail_secure",
 };
 const originalShow = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
@@ -25,9 +25,9 @@ afterEach(() => {
 });
 
 describe("DoorsView", () => {
-  it("allows administrators to deactivate an inactive door", async () => {
+  it("keeps Deactivate for an inactive door whose device is still active", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      data: [{ ...door, status: "disabled" }], page: { nextCursor: null },
+      data: [{ ...door, status: "disabled", deviceActive: true }], page: { nextCursor: null },
     })));
     vi.stubGlobal("fetch", fetchMock);
     render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
@@ -36,6 +36,54 @@ describe("DoorsView", () => {
     expect(within(row).getByText("Inactive", { exact: false })).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Deactivate" }));
     expect(screen.getByRole("alertdialog", { name: "Deactivate door?" })).toBeTruthy();
+  });
+
+  it("offers Activate with a new device ID once the door and its device are off", async () => {
+    const revoked = { ...door, status: "disabled", deviceActive: false };
+    let listRequests = 0;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+      if (init.method === "GET") {
+        listRequests += 1;
+        return Promise.resolve(new Response(JSON.stringify({ data: [listRequests === 1 ? revoked : { ...door, deviceId: "ACD-0002" }], page: { nextCursor: null } })));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ...door, deviceId: "ACD-0002" })));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
+    const row = (await screen.findByText("Lab")).closest("tr");
+    if (!row) throw new Error("Door row not found");
+    expect(within(row).queryByRole("button", { name: "Deactivate" })).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Activate" }));
+    const dialog = screen.getByRole("dialog", { name: "Activate door?" });
+    const input = within(dialog).getByRole("textbox", { name: "New device ID *" });
+    const submit = within(dialog).getByRole("button", { name: "Activate door" });
+
+    fireEvent.change(input, { target: { value: "device 2" } });
+    fireEvent.click(submit);
+    expect(within(dialog).getByRole("alert").textContent).toContain("ACD-0001");
+    fireEvent.change(input, { target: { value: "acd-0001" } });
+    fireEvent.click(submit);
+    expect(within(dialog).getByRole("alert").textContent).toContain("cannot be reused");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(input, { target: { value: "ACD-0002" } });
+    fireEvent.click(submit);
+    expect(await screen.findByText(/Door activated\./)).toBeTruthy();
+    const patch = fetchMock.mock.calls.find(([, init]) => init.method === "PATCH");
+    expect(JSON.parse(patch?.[1].body as string)).toEqual({ status: "active", deviceId: "ACD-0002" });
+  });
+
+  it("explains that a registered device ID cannot be reused", async () => {
+    const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => init.method === "GET"
+      ? Promise.resolve(new Response(JSON.stringify({ data: [{ ...door, status: "disabled", deviceActive: false }], page: { nextCursor: null } })))
+      : Promise.resolve(new Response(JSON.stringify({ error: { code: "CONFLICT" } }), { status: 409 })));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Activate" }));
+    const dialog = screen.getByRole("dialog", { name: "Activate door?" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "New device ID *" }), { target: { value: "ACD-0009" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Activate door" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("already registered");
   });
 
   it.each(["save", "deactivate", "uncertain"] as const)("returns focus to Refresh after %s while the list reloads", async (action) => {

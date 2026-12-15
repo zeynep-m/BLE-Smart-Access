@@ -27,7 +27,7 @@ afterEach(() => {
 describe("rejected dashboard writes", () => {
   it.each([
     { View: UsersView, action: "Deactivate", title: "Deactivate user?", row: { id: userId, fullName: "Ada", email: "ada@example.test", role: "user", status: "active" } },
-    { View: DoorsView, action: "Deactivate", title: "Deactivate door?", row: { id: doorId, name: "Lab", location: "Floor 1", deviceId: null, status: "active", offlineMode: "enabled", rssiThreshold: -70, failMode: "fail_secure" } },
+    { View: DoorsView, action: "Deactivate", title: "Deactivate door?", row: { id: doorId, name: "Lab", location: "Floor 1", deviceId: null, deviceActive: false, status: "active", offlineMode: "enabled", rssiThreshold: -70, failMode: "fail_secure" } },
     { View: PermissionsView, action: "Revoke", title: "Revoke access?", row: { id: permissionId, userId, doorId, validFrom: null, validUntil: null, schedule: null } },
   ])("shows an explicit retry message for $title after a 401", async ({ View, action, title, row }) => {
     let writes = 0;
