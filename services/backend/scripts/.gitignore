@@ -1,0 +1,4 @@
+# Output written next to the scripts by each run
+stress-results-*.txt
+uptime-log-*.csv
+uptime-summary-*.txt
