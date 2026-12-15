@@ -12,7 +12,7 @@
 | Decision and reason code for every request | `services/security/tests/test_policy.py` | ✅ |
 | 60 s credential, door-bound | `test_policy.py`, `test_door.py::test_freshness_window...` | ✅ |
 | One outstanding credential per user | `test_policy.py`, `tests/integration/.../test_access_flow.py` | ✅ (OQ-1) |
-| CE latency < 500 ms | well under 10 ms per check locally; measure in the integrated system | ⏳ CE-T24 |
+| CE latency < 500 ms | Integrated system (SW-T43, [stress test results](../stress-test-results.md)): `POST /access/credentials`, which includes the CE policy decision and HMAC signature, took 6.2 ms on average and p99 11–12 ms one at a time, and p99 191 ms with 50 concurrent clients, so the CE share is below that. Door side: `ce_verify()` 322.8 µs on the board ([results](ce-door-measurements.md)). Risk scoring: 10,000 records in about 0.4 s | ✅ CE-T24 · backend, CE service and database on one host, so no network time between them |
 | **Offline / sync** | | |
 | No access records lost across 20 disconnect/reconnect cycles, ≥ 10 events each, ≥ 5 power cuts | `services/security/tests/test_sync.py::test_reconciliation...` (also lost acks) | ✅ simulator · repeat on hardware (CE-T22) |
 | Revocation reaches the door, survives reboot, rejects rollback | `test_sync.py`, `test_access_flow.py` | ✅ |
