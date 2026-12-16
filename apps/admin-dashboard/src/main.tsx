@@ -4,6 +4,7 @@ import { dashboardTitle } from "./config";
 import { hasPendingLogout, isCurrentSession, listenForSessionChanges, login, logout, refresh, restore, type DashboardSession } from "./auth";
 import { UsersView } from "./UsersView";
 import { DoorsView } from "./DoorsView";
+import { keepHeldPage } from "./navigationGuard";
 import { AccessRecordsView } from "./AccessRecordsView";
 import { PermissionsView } from "./PermissionsView";
 import { DashboardView } from "./DashboardView";
@@ -155,6 +156,7 @@ export function App() {
 
   useEffect(() => {
     const updatePageFromHash = () => {
+      if (keepHeldPage()) return;
       if (window.location.hash === "#dashboard") setActivePage("dashboard");
       else if (window.location.hash === "#doors") setActivePage("doors");
       else if (window.location.hash === "#permissions") setActivePage("permissions");

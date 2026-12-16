@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DoorsView } from "./DoorsView";
+import { heldNavigation } from "./navigationGuard";
 
 const door = {
   id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", deviceActive: true, status: "active",
@@ -25,6 +26,47 @@ afterEach(() => {
 });
 
 describe("DoorsView", () => {
+  it("registers a door and keeps the one-time door key open until it is stored", async () => {
+    const key = "ab".repeat(32);
+    const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+      if (init.method === "POST") return Promise.resolve(Response.json({ ...door, id: "6c1f7a52-4c1e-4b39-9a51-3b7c0e2f1d10", name: "Lab 2", deviceId: "ACD-0002", bleId: 12, doorKey: key }, { status: 201 }));
+      return Promise.resolve(list());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DoorsView token="token" canEdit onUnauthorized={vi.fn()} />);
+    await screen.findByText("Lab");
+    fireEvent.click(screen.getByRole("button", { name: "+ Add door" }));
+    const form = screen.getByRole("dialog", { name: "Add door" });
+    fireEvent.change(within(form).getByLabelText("Name *"), { target: { value: "Lab 2" } });
+    fireEvent.change(within(form).getByLabelText("Device ID *"), { target: { value: "acd-12" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Register door" }));
+    expect(within(form).getByRole("alert").textContent).toContain("ACD-0001");
+    expect(fetchMock.mock.calls.filter((call) => call[1].method === "POST")).toHaveLength(0);
+    fireEvent.change(within(form).getByLabelText("Device ID *"), { target: { value: "acd-0002" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Register door" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/v1/doors", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ name: "Lab 2", deviceId: "ACD-0002", offlineMode: "enabled", rssiThreshold: -70 }),
+    })));
+    const shown = await screen.findByRole("alertdialog", { name: "Door registered" });
+    expect((within(shown).getByLabelText("Door key") as HTMLInputElement).value).toBe(key);
+    expect((within(shown).getByLabelText("Door bleId") as HTMLInputElement).value).toBe("12");
+    expect((within(shown).getByLabelText("Firmware device_ref") as HTMLInputElement).value).toBe("2");
+    expect(heldNavigation()).toBe("#doors");
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    const done = within(shown).getByRole("button", { name: "Done" }) as HTMLButtonElement;
+    expect(done.disabled).toBe(true);
+    fireEvent.click(within(shown).getByLabelText(/I have stored the door key/));
+    fireEvent.click(done);
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Door registered" })).toBeNull());
+    expect(screen.getByText("✓ Door registered.")).toBeTruthy();
+    expect(heldNavigation()).toBeNull();
+    const after = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
+  });
+
   it("keeps Deactivate for an inactive door whose device is still active", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       data: [{ ...door, status: "disabled", deviceActive: true }], page: { nextCursor: null },
@@ -133,6 +175,7 @@ describe("DoorsView", () => {
     expect(await screen.findByText("Lab")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Deactivate" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "+ Add door" })).toBeNull();
     fireEvent.change(screen.getByLabelText("Search doors by ID, name or location"), { target: { value: "Floor" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "maintenance" } });
