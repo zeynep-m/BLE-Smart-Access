@@ -3,6 +3,7 @@ import {
   activateDoor, createDoor, deactivateDoor, DEVICE_ID_PATTERN, DoorApiError, listDoors, RSSI_MAX, RSSI_MIN, updateDoor,
   type Door, type DoorCreate, type DoorRegistration, type DoorStatus, type DoorUpdate, type OfflineMode,
 } from "./doors";
+import { holdNavigation } from "./navigationGuard";
 import { ModalDialog } from "./UsersView";
 
 // ADR-0003: "enabled" verifies offline and flags the access for review; "disabled" refuses while the door is offline.
@@ -34,6 +35,14 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
   const returnFocus = useRef<HTMLElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const cursor = cursors[cursors.length - 1];
+  // Stay on Doors while a registration is pending or its one-time key is shown (browser Back included).
+  const holdPage = (adding && saving) || registration !== null;
+
+  useEffect(() => {
+    if (!holdPage) return;
+    holdNavigation("#doors");
+    return () => holdNavigation(null);
+  }, [holdPage]);
 
   useLayoutEffect(() => {
     if (!editing && !deactivating && !activating && !adding && !registration && returnFocus.current) {

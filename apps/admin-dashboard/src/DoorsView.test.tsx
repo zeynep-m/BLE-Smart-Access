@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DoorsView } from "./DoorsView";
+import { heldNavigation } from "./navigationGuard";
 
 const door = {
   id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", deviceActive: true, status: "active",
@@ -50,6 +51,7 @@ describe("DoorsView", () => {
     expect((within(shown).getByLabelText("Door key") as HTMLInputElement).value).toBe(key);
     expect((within(shown).getByLabelText("Door bleId") as HTMLInputElement).value).toBe("12");
     expect((within(shown).getByLabelText("Firmware device_ref") as HTMLInputElement).value).toBe("2");
+    expect(heldNavigation()).toBe("#doors");
     const unload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
@@ -59,6 +61,7 @@ describe("DoorsView", () => {
     fireEvent.click(done);
     await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Door registered" })).toBeNull());
     expect(screen.getByText("✓ Door registered.")).toBeTruthy();
+    expect(heldNavigation()).toBeNull();
     const after = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
