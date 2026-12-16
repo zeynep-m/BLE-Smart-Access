@@ -49,12 +49,19 @@ describe("DoorsView", () => {
     const shown = await screen.findByRole("alertdialog", { name: "Door registered" });
     expect((within(shown).getByLabelText("Door key") as HTMLInputElement).value).toBe(key);
     expect((within(shown).getByLabelText("Door bleId") as HTMLInputElement).value).toBe("12");
+    expect((within(shown).getByLabelText("Firmware device_ref") as HTMLInputElement).value).toBe("2");
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
     const done = within(shown).getByRole("button", { name: "Done" }) as HTMLButtonElement;
     expect(done.disabled).toBe(true);
     fireEvent.click(within(shown).getByLabelText(/I have stored the door key/));
     fireEvent.click(done);
     await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Door registered" })).toBeNull());
     expect(screen.getByText("✓ Door registered.")).toBeTruthy();
+    const after = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
   });
 
   it("keeps Deactivate for an inactive door whose device is still active", async () => {

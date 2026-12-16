@@ -89,9 +89,13 @@ door key) happens outside the dashboard.
 Add door registers a door and its device (`POST /doors`) with name, location,
 device ID, offline mode and signal threshold; new doors are fail-secure. The
 response holds the door key once (the backend never stores it), so the dashboard
-shows the door `bleId`, device ID and door key in a dialog that closes only after
-the administrator confirms the key was stored, with a button that copies the
-`provision/door.csv` lines. The key stays in memory only while that dialog is open.
+shows the door `bleId`, device ID, firmware `device_ref` (the number in the device
+ID, so `ACD-0002` is 2) and door key in a dialog that closes only after the
+administrator confirms the key was stored, with a button that copies a complete
+`provision/door.csv`. The key stays in memory only while that dialog is open, and
+the browser warns before a reload or closing the tab while it is shown. Offline
+mode and the signal threshold are saved on the server; they reach the door only
+once door sync is available.
 If the response cannot be read, the outcome is reported as uncertain: refresh, and
 deactivate and re-register a door whose key was lost. Device replacement for an
 active door is not available in the dashboard. The Viewer

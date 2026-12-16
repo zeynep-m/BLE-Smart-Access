@@ -355,6 +355,7 @@ function AddDoorForm({ saving, error, uncertain, onCancel, onRegister }: {
       onRegister({ name: name.trim(), ...(location.trim() ? { location: location.trim() } : {}), deviceId: device, offlineMode, rssiThreshold: rssiValue });
     }
   };
+  useUnloadGuard(saving);
   const edit = (setter: (value: string) => void) => (event: React.ChangeEvent<HTMLInputElement>) => { setter(event.target.value); setValidationError(""); };
   return <>
     <ModalDialog labelId="add-door-title" onCancel={cancel} onBackdrop={cancel}>
@@ -375,7 +376,7 @@ function AddDoorForm({ saving, error, uncertain, onCancel, onRegister }: {
             <input type="number" inputMode="numeric" min={RSSI_MIN} max={RSSI_MAX} step={1} value={rssi} disabled={saving} onChange={edit(setRssi)} />
           </label>
         </div>
-        <p className="required-note">New doors are fail-secure (they stay locked without power).</p>
+        <p className="required-note">New doors are fail-secure (they stay locked without power). {SYNC_NOTE}</p>
         {(validationError || error) && <div className="login-error" role="alert">{validationError || error}</div>}
         <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={cancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain}>{saving ? "Registering…" : "Register door"}</button></div>
       </form>
@@ -390,7 +391,11 @@ function RegistrationDialog({ registration, onDone }: { registration: DoorRegist
   const [stored, setStored] = useState(false);
   const [copied, setCopied] = useState("");
   const { door, bleId, doorKey } = registration;
-  const csv = `door_ble_id,data,u32,${bleId}\ndoor_key,data,hex2bin,${doorKey}`;
+  useUnloadGuard(true);
+  const deviceRef = deviceRefFor(door.deviceId);
+  // A complete provision/door.csv (see firmware/esp32-c3/provision/door.csv.example).
+  const csv = ["key,type,encoding,value", "door,namespace,,", `door_ble_id,data,u32,${bleId}`,
+    `device_ref,data,u32,${deviceRef ?? "<device_ref>"}`, `door_key,data,hex2bin,${doorKey}`].join("\n") + "\n";
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(csv);
@@ -403,10 +408,11 @@ function RegistrationDialog({ registration, onDone }: { registration: DoorRegist
   return <ModalDialog labelId="door-registered-title" alert onCancel={done}>
     <div className="modal form-modal">
       <div className="modal-header"><div><span className="breadcrumb">Doors / Add door</span><h2 id="door-registered-title">Door registered</h2></div></div>
-      <p className="required-note">Provision the board for {door.name} with these values (<span className="mono">provision/door.csv</span>). The door key is shown only now; it cannot be displayed again. Keep it private.</p>
+      <p className="required-note">Provision the board for {door.name} with these values (<span className="mono">provision/door.csv</span>). The firmware device_ref is the number in the device ID.{deviceRef === null ? " This device ID has no usable number, so choose a unique non-zero device_ref yourself." : ""} The door key is shown only now; it cannot be displayed again. Keep it private.</p>
       <div className="form-grid">
         <label className="wide-field">Door bleId<input className="mono" value={String(bleId)} readOnly /></label>
-        <label className="wide-field">Device ID<input className="mono" value={door.deviceId ?? ""} readOnly /></label>
+        <label>Device ID<input className="mono" value={door.deviceId ?? ""} readOnly /></label>
+        <label>Firmware device_ref<input className="mono" value={deviceRef === null ? "" : String(deviceRef)} readOnly /></label>
         <label className="wide-field">Door key<input className="mono" value={doorKey} readOnly onFocus={(event) => event.currentTarget.select()} /></label>
       </div>
       <div className="modal-actions"><button className="secondary-button" type="button" onClick={copy}>Copy provisioning values</button></div>
@@ -415,4 +421,22 @@ function RegistrationDialog({ registration, onDone }: { registration: DoorRegist
       <div className="modal-actions"><button className="primary-button" type="button" disabled={!stored} onClick={done}>Done</button></div>
     </div>
   </ModalDialog>;
+}
+
+// The firmware needs a non-zero u32 device_ref; the backend stores the device ID (ACD-0002), so the board
+// uses its number (2). ACD-0000 has no usable number.
+function deviceRefFor(deviceId: string | null): number | null {
+  const match = deviceId ? /^ACD-([0-9]{4})$/.exec(deviceId) : null;
+  const value = match ? Number(match[1]) : 0;
+  return value > 0 ? value : null;
+}
+
+// Warns before a reload or closing the tab while a registration is pending or its one-time key is shown.
+function useUnloadGuard(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [active]);
 }
