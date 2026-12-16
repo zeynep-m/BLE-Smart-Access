@@ -24,7 +24,7 @@ describe("doors API", () => {
     await expect(createDoor("token", input)).rejects.toThrow("already registered");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 503 })));
     await expect(createDoor("token", input)).rejects.toMatchObject({ status: 503, outcomeUnknown: false });
-    for (const bad of [{ doorKey: "abc" }, { doorKey: undefined }, { bleId: -1 }, { bleId: undefined }]) {
+    for (const bad of [{ doorKey: "abc" }, { doorKey: undefined }, { bleId: 0 }, { bleId: -1 }, { bleId: undefined }]) {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...door, bleId: 7, doorKey: "ab".repeat(32), ...bad }, { status: 201 })));
       await expect(createDoor("token", input), JSON.stringify(bad)).rejects.toMatchObject({ outcomeUnknown: true });
     }

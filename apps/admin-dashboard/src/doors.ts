@@ -127,7 +127,7 @@ export async function createDoor(token: string, input: DoorCreate): Promise<Door
   try {
     if (response.status !== 201) throw new DoorApiError("Unexpected response.");
     const data = await json(response);
-    if (!isRecord(data) || !Number.isInteger(data.bleId) || (data.bleId as number) < 0 || (data.bleId as number) > 0xffffffff ||
+    if (!isRecord(data) || !Number.isInteger(data.bleId) || (data.bleId as number) < 1 || (data.bleId as number) > 0xffffffff ||
         typeof data.doorKey !== "string" || !DOOR_KEY_PATTERN.test(data.doorKey)) {
       throw new DoorApiError("Invalid registration.");
     }
