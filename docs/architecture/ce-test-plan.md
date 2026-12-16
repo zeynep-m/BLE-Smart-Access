@@ -12,7 +12,7 @@
 | Decision and reason code for every request | `services/security/tests/test_policy.py` | ✅ |
 | 60 s credential, door-bound | `test_policy.py`, `test_door.py::test_freshness_window...` | ✅ |
 | One outstanding credential per user | `test_policy.py`, `tests/integration/.../test_access_flow.py` | ✅ (OQ-1) |
-| CE latency < 500 ms | well under 10 ms per check locally; measure in the integrated system | ⏳ CE-T24 |
+| CE latency < 500 ms | service and door timings collected per CE step, [results](ce-latency-profile.md) | ✅ about 3 ms per unlock (service p95 2.7 ms + door 0.32 ms); whole credential request p99 191 ms at 50 concurrent clients |
 | **Offline / sync** | | |
 | No access records lost across 20 disconnect/reconnect cycles, ≥ 10 events each, ≥ 5 power cuts | `services/security/tests/test_sync.py::test_reconciliation...` (also lost acks) | ✅ simulator · repeat on hardware (CE-T22) |
 | Revocation reaches the door, survives reboot, rejects rollback | `test_sync.py`, `test_access_flow.py` | ✅ |
