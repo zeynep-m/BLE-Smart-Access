@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  activateDoor, deactivateDoor, DEVICE_ID_PATTERN, DoorApiError, listDoors, RSSI_MAX, RSSI_MIN, updateDoor,
-  type Door, type DoorStatus, type DoorUpdate, type OfflineMode,
+  activateDoor, createDoor, deactivateDoor, DEVICE_ID_PATTERN, DoorApiError, listDoors, RSSI_MAX, RSSI_MIN, updateDoor,
+  type Door, type DoorCreate, type DoorRegistration, type DoorStatus, type DoorUpdate, type OfflineMode,
 } from "./doors";
 import { ModalDialog } from "./UsersView";
 
@@ -25,6 +25,8 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
   const [editing, setEditing] = useState<Door | null>(null);
   const [deactivating, setDeactivating] = useState<Door | null>(null);
   const [activating, setActivating] = useState<Door | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [registration, setRegistration] = useState<DoorRegistration | null>(null);
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -34,18 +36,19 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
   const cursor = cursors[cursors.length - 1];
 
   useLayoutEffect(() => {
-    if (!editing && !deactivating && !activating && returnFocus.current) {
+    if (!editing && !deactivating && !activating && !adding && !registration && returnFocus.current) {
       const target = returnFocus.current.isConnected ? returnFocus.current : refreshButton.current;
       target?.focus();
       returnFocus.current = null;
     }
-  }, [editing, deactivating, activating]);
+  }, [editing, deactivating, activating, adding, registration]);
 
   useEffect(() => {
     if (!canEdit) {
       setEditing(null);
       setDeactivating(null);
       setActivating(null);
+      setAdding(false);
     }
   }, [canEdit]);
 
@@ -90,6 +93,22 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
     setEditing(null);
     setDeactivating(null);
     setActivating(null);
+    setAdding(false);
+  };
+  const register = async (input: DoorCreate) => {
+    if (!adding || !canEdit || saving || uncertain) return;
+    setSaving(true);
+    setActionError("");
+    try {
+      const result = await createDoor(token, input);
+      setAdding(false);
+      setRegistration(result);
+      refresh();
+    } catch (failure) {
+      handleError(failure);
+    } finally {
+      setSaving(false);
+    }
   };
   const save = async (input: DoorUpdate) => {
     if (!editing || !canEdit || saving || uncertain) return;
@@ -144,8 +163,10 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
 
   return (
     <main className="content">
-      <section className="page-heading"><div><p className="eyebrow">DOOR MANAGEMENT</p><h2>Doors</h2></div></section>
-      <p className="read-only-note">Door registration is not available here yet.</p>
+      <section className="page-heading">
+        <div><p className="eyebrow">DOOR MANAGEMENT</p><h2>Doors</h2></div>
+        {canEdit && <button className="primary-button" type="button" onClick={(event) => { openAction(event.currentTarget); setAdding(true); }}>+ Add door</button>}
+      </section>
       <form className="toolbar" aria-label="Door filters" onSubmit={(event) => {
         event.preventDefault();
         setCursors([null]);
@@ -200,6 +221,8 @@ export function DoorsView({ token, canEdit, onUnauthorized }: Props) {
           <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={close}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="danger-button" type="button" disabled={saving || uncertain} onClick={deactivate}>{saving ? "Deactivating…" : "Deactivate"}</button></div>
         </div>
       </ModalDialog>}
+      {canEdit && adding && <AddDoorForm saving={saving} error={actionError} uncertain={uncertain} onCancel={close} onRegister={register} />}
+      {registration && <RegistrationDialog registration={registration} onDone={() => { setRegistration(null); setMessage("Door registered."); }} />}
       {canEdit && activating && <ActivateDialog key={activating.id} door={activating} saving={saving} error={actionError} uncertain={uncertain} onCancel={close} onActivate={activate} />}
       {message && <button className="toast" type="button" onClick={() => setMessage("")} aria-live="polite">✓ {message}</button>}
     </main>
@@ -298,5 +321,98 @@ function ActivateDialog({ door, saving, error, uncertain, onCancel, onActivate }
       {(validationError || error) && <div className="login-error" role="alert">{validationError || error}</div>}
       <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={onCancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain}>{saving ? "Activating…" : "Activate door"}</button></div>
     </form>
+  </ModalDialog>;
+}
+
+function AddDoorForm({ saving, error, uncertain, onCancel, onRegister }: {
+  saving: boolean; error: string; uncertain: boolean;
+  onCancel: () => void; onRegister: (input: DoorCreate) => void;
+}) {
+  const [name, setName] = useState("");
+  const [location, setLocation] = useState("");
+  const [deviceId, setDeviceId] = useState("");
+  const [offlineMode, setOfflineMode] = useState<OfflineMode>("enabled");
+  const [rssi, setRssi] = useState("-70");
+  const [validationError, setValidationError] = useState("");
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const dirty = name !== "" || location !== "" || deviceId !== "" || offlineMode !== "enabled" || rssi !== "-70";
+  const cancel = () => {
+    if (saving) return;
+    if (uncertain || !dirty) onCancel();
+    else setDiscardOpen(true);
+  };
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (saving || uncertain || discardOpen) return;
+    const device = deviceId.trim().toUpperCase();
+    const rssiValue = /^-?\d+$/.test(rssi.trim()) ? Number(rssi.trim()) : NaN;
+    if (!name.trim() || name.trim().length > 80) setValidationError("Name must be between 1 and 80 characters.");
+    else if (location.trim().length > 160) setValidationError("Location must be at most 160 characters.");
+    else if (!DEVICE_ID_PATTERN.test(device)) setValidationError("Enter a device ID like ACD-0001.");
+    else if (!Number.isInteger(rssiValue) || rssiValue < RSSI_MIN || rssiValue > RSSI_MAX) setValidationError(`Signal threshold must be a whole number from ${RSSI_MIN} to ${RSSI_MAX} dBm.`);
+    else {
+      setValidationError("");
+      onRegister({ name: name.trim(), ...(location.trim() ? { location: location.trim() } : {}), deviceId: device, offlineMode, rssiThreshold: rssiValue });
+    }
+  };
+  const edit = (setter: (value: string) => void) => (event: React.ChangeEvent<HTMLInputElement>) => { setter(event.target.value); setValidationError(""); };
+  return <>
+    <ModalDialog labelId="add-door-title" onCancel={cancel} onBackdrop={cancel}>
+      <form className="modal form-modal" onSubmit={submit} noValidate>
+        <div className="modal-header"><div><span className="breadcrumb">Doors / Add door</span><h2 id="add-door-title">Add door</h2></div><button className="icon-button" type="button" aria-label="Close" disabled={saving} onClick={cancel}>×</button></div>
+        <p className="required-note">Fields marked * are required. The door and its device are registered together; the door key for provisioning the board is shown once afterwards.</p>
+        <div className="form-grid">
+          <label>Name *<input value={name} maxLength={80} disabled={saving} onChange={edit(setName)} /></label>
+          <label>Location<input value={location} maxLength={160} disabled={saving} onChange={edit(setLocation)} /></label>
+          <label>Device ID *<input value={deviceId} placeholder="ACD-0001" maxLength={8} disabled={saving} onChange={edit(setDeviceId)} /></label>
+          <label className="wide-field">Offline mode
+            <select value={offlineMode} disabled={saving} onChange={(event) => setOfflineMode(event.target.value as OfflineMode)}>
+              <option value="enabled">Allow offline access, flag it for review</option>
+              <option value="disabled">Refuse access while the door is offline</option>
+            </select>
+          </label>
+          <label>Signal threshold (dBm)
+            <input type="number" inputMode="numeric" min={RSSI_MIN} max={RSSI_MAX} step={1} value={rssi} disabled={saving} onChange={edit(setRssi)} />
+          </label>
+        </div>
+        <p className="required-note">New doors are fail-secure (they stay locked without power).</p>
+        {(validationError || error) && <div className="login-error" role="alert">{validationError || error}</div>}
+        <div className="modal-actions"><button className="secondary-button" type="button" disabled={saving} onClick={cancel}>{uncertain ? "Close and refresh" : "Cancel"}</button><button className="primary-button" type="submit" disabled={saving || uncertain}>{saving ? "Registering…" : "Register door"}</button></div>
+      </form>
+    </ModalDialog>
+    {discardOpen && <ModalDialog labelId="discard-add-door-title" alert onCancel={() => setDiscardOpen(false)}><div className="modal confirm-modal"><div className="warning-icon">!</div><h2 id="discard-add-door-title">Discard new door?</h2><p>The door has not been registered. Your entries will be lost.</p><div className="modal-actions"><button className="secondary-button" type="button" onClick={() => setDiscardOpen(false)}>Cancel</button><button className="danger-button" type="button" onClick={onCancel}>Discard</button></div></div></ModalDialog>}
+  </>;
+}
+
+// The door key is returned once and never stored by the backend, so the dialog only closes after the
+// administrator confirms that the provisioning values were saved.
+function RegistrationDialog({ registration, onDone }: { registration: DoorRegistration; onDone: () => void }) {
+  const [stored, setStored] = useState(false);
+  const [copied, setCopied] = useState("");
+  const { door, bleId, doorKey } = registration;
+  const csv = `door_ble_id,data,u32,${bleId}\ndoor_key,data,hex2bin,${doorKey}`;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(csv);
+      setCopied("Copied.");
+    } catch {
+      setCopied("Copy failed. Select the values and copy them manually.");
+    }
+  };
+  const done = () => { if (stored) onDone(); };
+  return <ModalDialog labelId="door-registered-title" alert onCancel={done}>
+    <div className="modal form-modal">
+      <div className="modal-header"><div><span className="breadcrumb">Doors / Add door</span><h2 id="door-registered-title">Door registered</h2></div></div>
+      <p className="required-note">Provision the board for {door.name} with these values (<span className="mono">provision/door.csv</span>). The door key is shown only now; it cannot be displayed again. Keep it private.</p>
+      <div className="form-grid">
+        <label className="wide-field">Door bleId<input className="mono" value={String(bleId)} readOnly /></label>
+        <label className="wide-field">Device ID<input className="mono" value={door.deviceId ?? ""} readOnly /></label>
+        <label className="wide-field">Door key<input className="mono" value={doorKey} readOnly onFocus={(event) => event.currentTarget.select()} /></label>
+      </div>
+      <div className="modal-actions"><button className="secondary-button" type="button" onClick={copy}>Copy provisioning values</button></div>
+      {copied && <p className="required-note" role="status">{copied}</p>}
+      <label className="checkbox-row"><input type="checkbox" checked={stored} onChange={(event) => setStored(event.target.checked)} /> I have stored the door key for provisioning.</label>
+      <div className="modal-actions"><button className="primary-button" type="button" disabled={!stored} onClick={done}>Done</button></div>
+    </div>
   </ModalDialog>;
 }

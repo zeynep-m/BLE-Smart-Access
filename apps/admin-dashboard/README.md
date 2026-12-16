@@ -86,8 +86,15 @@ revoked device cannot be registered again, so Activate asks for the ID of a newl
 provisioned device (`ACD-0000` format) and sends `PATCH /doors/{id}` with
 `status: active` and that `deviceId`. Provisioning the board itself (flashing the
 door key) happens outside the dashboard.
-Registration, key handling and device replacement for an active door are not
-available in the dashboard pending a secure provisioning workflow. The Viewer
+Add door registers a door and its device (`POST /doors`) with name, location,
+device ID, offline mode and signal threshold; new doors are fail-secure. The
+response holds the door key once (the backend never stores it), so the dashboard
+shows the door `bleId`, device ID and door key in a dialog that closes only after
+the administrator confirms the key was stored, with a button that copies the
+`provision/door.csv` lines. The key stays in memory only while that dialog is open.
+If the response cannot be read, the outcome is reported as uncertain: refresh, and
+deactivate and re-register a door whose key was lost. Device replacement for an
+active door is not available in the dashboard. The Viewer
 preview hides modification controls; backend authorization remains mandatory.
 If a write cannot be confirmed, close the dialog and refresh before retrying.
 

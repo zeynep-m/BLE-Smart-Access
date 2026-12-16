@@ -187,6 +187,8 @@ dialog.modal-backdrop:not([open]) { display: none; }
 .form-grid label:first-child, .form-grid label:nth-child(5) { grid-column: 1 / -1; }
 .form-grid input, .form-grid select { width: 100%; }
 .form-grid input[aria-invalid="true"] { border-color: #F87171; }
+.form-grid label.wide-field { grid-column: 1 / -1; }
+.checkbox-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: #E5E7EB; font-size: 13px; }
 .field-error { min-height: 16px; color: #F87171; font-size: 12px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 .confirm-modal { width: min(440px, 100%); padding: 24px; text-align: center; }

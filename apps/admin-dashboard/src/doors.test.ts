@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { activateDoor, deactivateDoor, listDoors, updateDoor } from "./doors";
+import { activateDoor, createDoor, deactivateDoor, listDoors, updateDoor } from "./doors";
 
 const door = {
   id: "3f44d780-d114-46ed-8d3d-10c0c086a87b", name: "Lab", location: "Floor 1", deviceId: "ACD-0001", deviceActive: true, status: "active",
@@ -9,6 +9,27 @@ const door = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("doors API", () => {
+  it("registers a door and returns the provisioning values once", async () => {
+    const key = "AB".repeat(32);
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ ...door, bleId: 7, doorKey: key }, { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const input = { name: "Lab", deviceId: "ACD-0001", offlineMode: "enabled" as const, rssiThreshold: -70 };
+    expect(await createDoor("token", input)).toEqual({ door, bleId: 7, doorKey: key.toLowerCase() });
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/doors", expect.objectContaining({ method: "POST", body: JSON.stringify(input) }));
+  });
+
+  it("explains registration failures and treats an unreadable key as an unknown outcome", async () => {
+    const input = { name: "Lab", deviceId: "ACD-0001", offlineMode: "enabled" as const, rssiThreshold: -70 };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 409 })));
+    await expect(createDoor("token", input)).rejects.toThrow("already registered");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 503 })));
+    await expect(createDoor("token", input)).rejects.toMatchObject({ status: 503, outcomeUnknown: false });
+    for (const bad of [{ doorKey: "abc" }, { doorKey: undefined }, { bleId: -1 }, { bleId: undefined }]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...door, bleId: 7, doorKey: "ab".repeat(32), ...bad }, { status: 201 })));
+      await expect(createDoor("token", input), JSON.stringify(bad)).rejects.toMatchObject({ outcomeUnknown: true });
+    }
+  });
+
   it("sends search and status with the cursor, and preserves maintenance status", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       data: [{ ...door, status: "maintenance" }], page: { nextCursor: "next" },

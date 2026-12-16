@@ -17,6 +17,12 @@ export type Door = {
 };
 export type DoorUpdate = { name?: string; location?: string; offlineMode?: OfflineMode; rssiThreshold?: number };
 type DoorActivation = { status: "active"; deviceId: string };
+// Fail mode is left to the backend default (fail-secure) until the advisor decides it (AD-T2).
+export type DoorCreate = { name: string; location?: string; deviceId: string; offlineMode: OfflineMode; rssiThreshold: number };
+// The values the installer needs to provision the board (provision/door.csv). The door key is returned once.
+export type DoorRegistration = { door: Door; bleId: number; doorKey: string };
+
+const DOOR_KEY_PATTERN = /^[0-9a-f]{64}$/i;
 
 // Same format as the backend's device ID check.
 export const DEVICE_ID_PATTERN = /^ACD-[0-9]{4}$/;
@@ -52,7 +58,7 @@ function parseDoor(value: unknown): Door {
   };
 }
 
-async function request(token: string, path: string, method: "GET" | "PATCH" | "DELETE", body?: DoorUpdate | DoorActivation, signal?: AbortSignal): Promise<Response> {
+async function request(token: string, path: string, method: "GET" | "POST" | "PATCH" | "DELETE", body?: DoorUpdate | DoorActivation | DoorCreate, signal?: AbortSignal): Promise<Response> {
   const write = method !== "GET";
   let response: Response;
   try {
@@ -98,6 +104,38 @@ export async function listDoors(token: string, query: { search: string; status: 
     throw new DoorApiError("The server returned an invalid door list.");
   }
   return { doors: data.data.map(parseDoor), nextCursor: data.page.nextCursor };
+}
+
+// Registers a door and its device. The response holds the door key exactly once; if it cannot be read,
+// the door may exist without the installer having its key, so the outcome is reported as uncertain.
+export async function createDoor(token: string, input: DoorCreate): Promise<DoorRegistration> {
+  let response: Response;
+  try {
+    response = await request(token, "/api/v1/doors", "POST", input);
+  } catch (error) {
+    if (error instanceof DoorApiError && error.status === 409) {
+      throw new DoorApiError("This device ID is already registered. Enter the ID of a newly provisioned device.", 409);
+    }
+    if (error instanceof DoorApiError && error.status === 400) {
+      throw new DoorApiError("The server rejected the submitted values. Check the fields and try again.", 400);
+    }
+    if (error instanceof DoorApiError && error.status === 503) {
+      throw new DoorApiError("The security service is unavailable, so the door was not registered. Try again later.", 503);
+    }
+    throw error;
+  }
+  try {
+    if (response.status !== 201) throw new DoorApiError("Unexpected response.");
+    const data = await json(response);
+    if (!isRecord(data) || !Number.isInteger(data.bleId) || (data.bleId as number) < 0 || (data.bleId as number) > 0xffffffff ||
+        typeof data.doorKey !== "string" || !DOOR_KEY_PATTERN.test(data.doorKey)) {
+      throw new DoorApiError("Invalid registration.");
+    }
+    return { door: parseDoor(data), bleId: data.bleId as number, doorKey: data.doorKey.toLowerCase() };
+  } catch (error) {
+    if (!(error instanceof DoorApiError)) throw error;
+    throw new DoorApiError("The door may have been registered, but its key could not be read. Refresh the list; a door whose key was lost must be deactivated and registered again as a new door with a new device.", undefined, true);
+  }
 }
 
 export async function updateDoor(token: string, id: string, input: DoorUpdate): Promise<void> {
