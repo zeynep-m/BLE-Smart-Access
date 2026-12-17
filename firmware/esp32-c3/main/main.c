@@ -29,6 +29,7 @@
 #include "services/gap/ble_svc_gap.h"
 #include "bleprph.h"
 #include "relay.h"
+#include "door_sync.h"
 
 #if CONFIG_EXAMPLE_EXTENDED_ADV
 static uint8_t ext_adv_pattern_1[] = {
@@ -268,6 +269,7 @@ bleprph_gap_event(struct ble_gap_event *event, void *arg)
             rc = ble_gap_conn_find(event->connect.conn_handle, &desc);
             assert(rc == 0);
             bleprph_print_conn_desc(&desc);
+            door_sync_ble_connected(true);    /* no Wi-Fi sync while a phone is connected */
         }
         MODLOG_DFLT(INFO, "\n");
 
@@ -286,6 +288,7 @@ bleprph_gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_DISCONNECT:
+        door_sync_ble_connected(false);
         MODLOG_DFLT(INFO, "disconnect; reason=%d ", event->disconnect.reason);
         bleprph_print_conn_desc(&event->disconnect.conn);
         MODLOG_DFLT(INFO, "\n");
@@ -630,6 +633,8 @@ app_main(void)
     ble_store_config_init();
 
     nimble_port_freertos_init(bleprph_host_task);
+
+    door_sync_start();    /* Wi-Fi sync with the backend, if configured in NVS "net" */
 
     /* Initialize command line interface to accept input from user */
     rc = scli_init();

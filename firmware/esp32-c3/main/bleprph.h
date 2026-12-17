@@ -52,6 +52,11 @@ extern const ble_uuid128_t door_svc_uuid;
 void gatt_svr_register_cb(struct ble_gatt_register_ctxt *ctxt, void *arg);
 int gatt_svr_init(void);
 
+#include "ce_verify.h"
+/* Door state shared with door_sync.c (ce_door_t is not thread-safe: hold the lock around every use). */
+ce_door_t *gatt_door_state(void);
+void gatt_door_lock(bool take);
+
 #ifdef __cplusplus
 }
 #endif
