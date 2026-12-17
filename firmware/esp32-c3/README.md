@@ -128,7 +128,67 @@ python $IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.
 python $IDF_PATH/components/partition_table/parttool.py --port <PORT> write_partition --partition-name=nvs --input provision/door_nvs.bin
 ```
 
-Development uses plaintext NVS with test keys only. NVS encryption and real door keys come at EEE-T13 (eFuse), before the demo.
+Development uses plaintext NVS with test keys only. For an encrypted door, use the secure provisioning below.
+
+## Secure provisioning (EEE-T13): NVS encryption with the HMAC peripheral
+
+The `nvs` partition (door key, Wi-Fi settings) and the `logs` partition (user ids, credential nonces) are encrypted with XTS-AES keys that the ESP32-C3 derives from an HMAC key in eFuse `BLOCK_KEY0` (purpose `HMAC_UP`). Flash encryption is not needed for this scheme. Config: `sdkconfig.secure`.
+
+**Burning the eFuse key is permanent.** Do it on the spare board first. Burn the key **before** the first boot of the secure build: if the block is empty, the firmware burns a random key of its own and the pre-built image below can no longer be read.
+
+```
+cd firmware/esp32-c3
+# 0. BLOCK_KEY0 must be empty (KEY_PURPOSE_0 = USER, all zeros)
+espefuse.py --chip esp32c3 -p <PORT> summary
+
+# 1. HMAC key + encrypted NVS image from provision/door.csv
+python $IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py encrypt \
+    provision/door.csv door_nvs_enc.bin 0x6000 --keygen \
+    --key_protect_hmac --kp_hmac_keygen --kp_hmac_keyfile hmac_key.bin --outdir provision
+#    -> provision/door_nvs_enc.bin, provision/keys/hmac_key.bin (git-ignored)
+
+# 2. Burn the HMAC key (asks you to type BURN; permanent)
+espefuse.py --chip esp32c3 -p <PORT> burn_key BLOCK_KEY0 provision/keys/hmac_key.bin HMAC_UP
+
+# 3. Secure build in its own folder (the normal build and sdkconfig are untouched)
+idf.py -B build_secure -D SDKCONFIG=build_secure/sdkconfig \
+    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.secure" set-target esp32c3 build
+#    bench test without a revocation sync: put CONFIG_DOOR_DEV_ALLOW_UNSYNCED=y in sdkconfig.devtest
+#    and use SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.secure;sdkconfig.devtest"
+
+# 4. Flash, write the encrypted NVS image, clear the old (plaintext) log partition
+idf.py -B build_secure -p <PORT> flash
+esptool.py --chip esp32c3 -p <PORT> write_flash 0x9000 provision/door_nvs_enc.bin
+esptool.py --chip esp32c3 -p <PORT> erase_region 0x210000 0x40000
+```
+
+Expected boot log: `NVS Encryption - Registering HMAC-based scheme`, `NVS partition "nvs" is encrypted`, the door provisioned and the access log ready.
+
+Check that the key is no longer readable from flash (prints `False` when encrypted):
+
+```
+esptool.py --chip esp32c3 -p <PORT> read_flash 0x9000 0x6000 /tmp/nvs_dump.bin
+python3 -c "import csv; d=open('/tmp/nvs_dump.bin','rb').read(); r={x['key']: x['value'] for x in csv.DictReader(open('provision/door.csv'))}; print('door key visible:', bytes.fromhex(r['door_key']) in d)"
+rm /tmp/nvs_dump.bin
+```
+
+Keep `provision/keys/hmac_key.bin` off the repository and off shared drives: it is needed to build a new NVS image for this board, and anyone who has it together with a flash dump can read the door key. To provision the board again, repeat steps 1 (with `--kp_hmac_inputkey provision/keys/hmac_key.bin` instead of `--kp_hmac_keygen --kp_hmac_keyfile hmac_key.bin`) and 4.
+
+## Flash encryption (EEE-T13): development mode
+
+`sdkconfig.flashenc` turns on flash encryption in development mode. Tested on the spare board only. On the first boot the bootloader generates an XTS-AES-128 key in eFuse `BLOCK_KEY1` (not readable) and encrypts the bootloader, the partition table and the app. It also burns `DIS_PAD_JTAG` and `DIS_USB_JTAG`. USB serial download stays enabled, so the board can still be flashed. The NVS partitions are not flash-encrypted; they use the NVS encryption above. The bootloader log level is WARN so that the bootloader fits below the partition table (0x8000).
+
+```
+idf.py -B build_fe -D SDKCONFIG=build_fe/sdkconfig \
+    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.secure;sdkconfig.flashenc" set-target esp32c3 build
+idf.py -B build_fe -p <PORT> flash monitor        # first time only: plaintext, encrypted on first boot
+```
+
+**After the first boot, flash this board only with `idf.py -B build_fe -p <PORT> encrypted-app-flash` (app) or `encrypted-flash` (everything).** A plain `idf.py flash` writes plaintext that the board can no longer boot. The NVS image is still written with `esptool.py write_flash 0x9000 ...` as above. Release mode is not used, because it would block re-flashing over USB.
+
+## Secure Boot (EEE-T13): not enabled on this flash layout
+
+Secure Boot v2 (RSA-3072) was built on 2026-12-17 but not enabled on any board. With flash encryption and Secure Boot, the bootloader is 0x89a0 bytes; signing pads it to 0x9000 and appends a 4 KB signature sector, so the signed bootloader needs 0xA000 bytes. The partition table starts at 0x8000, so there are only 32 KB (0x8000) for it. Enabling Secure Boot therefore needs a different flash layout (partition table at 0xA000 or later, NVS moved and resized), which would differ from the layout of the demo board. For the prototype this was not done; Secure Boot stays future work and needs its own partition table and a re-provisioned board. Until then, the signing key must never be added to the repository.
 
 ## End-to-end unlock test (Mac as the phone)
 

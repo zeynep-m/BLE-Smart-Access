@@ -1,0 +1,5 @@
+# EEE-T13: flash encryption in development mode (spare board only).
+# After the first boot, flash this board only with: idf.py encrypted-app-flash / encrypted-flash
+CONFIG_SECURE_FLASH_ENC_ENABLED=y
+CONFIG_SECURE_FLASH_ENCRYPTION_MODE_DEVELOPMENT=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y

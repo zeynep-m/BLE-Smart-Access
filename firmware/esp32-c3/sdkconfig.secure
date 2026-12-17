@@ -1,0 +1,7 @@
+# EEE-T13: NVS encryption with the ESP32-C3 HMAC peripheral (no flash encryption needed).
+# Build with:  idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.secure" build
+# The HMAC key must already be burnt in eFuse BLOCK_KEY0 (purpose HMAC_UP) before the first boot
+# of this build; see README "Secure provisioning". Encrypts the "nvs" and "logs" partitions.
+CONFIG_NVS_ENCRYPTION=y
+CONFIG_NVS_SEC_KEY_PROTECT_USING_HMAC=y
+CONFIG_NVS_SEC_HMAC_EFUSE_KEY_ID=0
