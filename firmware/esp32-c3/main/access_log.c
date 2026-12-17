@@ -26,6 +26,7 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 #include "access_log.h"
 
 #define LOG_PARTITION "logs"
@@ -66,7 +67,19 @@ read_u32(nvs_handle_t h, const char *k, uint32_t dflt, uint32_t *out, bool *foun
 static esp_err_t
 open_records(void)
 {
+#ifdef CONFIG_NVS_ENCRYPTION
+    /* EEE-T13: the log holds user ids and credential nonces, so it is encrypted with the same
+     * HMAC-derived keys as the default "nvs" partition (nvs_flash_init() only covers "nvs"). */
+    nvs_sec_cfg_t cfg;
+    esp_err_t err = nvs_flash_read_security_cfg_v2(nvs_flash_get_default_security_scheme(), &cfg);
+
+    if (err == ESP_OK) {
+        err = nvs_flash_secure_init_partition(LOG_PARTITION, &cfg);
+    }
+    memset(&cfg, 0, sizeof cfg);
+#else
     esp_err_t err = nvs_flash_init_partition(LOG_PARTITION);
+#endif
 
     if (err == ESP_OK) {
         err = nvs_open_from_partition(LOG_PARTITION, LOG_NAMESPACE, NVS_READWRITE, &s_rec);

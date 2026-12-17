@@ -128,7 +128,51 @@ python $IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.
 python $IDF_PATH/components/partition_table/parttool.py --port <PORT> write_partition --partition-name=nvs --input provision/door_nvs.bin
 ```
 
-Development uses plaintext NVS with test keys only. NVS encryption and real door keys come at EEE-T13 (eFuse), before the demo.
+Development uses plaintext NVS with test keys only. For an encrypted door, use the secure provisioning below.
+
+## Secure provisioning (EEE-T13): NVS encryption with the HMAC peripheral
+
+The `nvs` partition (door key, Wi-Fi settings) and the `logs` partition (user ids, credential nonces) are encrypted with XTS-AES keys that the ESP32-C3 derives from an HMAC key in eFuse `BLOCK_KEY0` (purpose `HMAC_UP`). Flash encryption is not needed for this scheme. Config: `sdkconfig.secure`.
+
+**Burning the eFuse key is permanent.** Do it on the spare board first. Burn the key **before** the first boot of the secure build: if the block is empty, the firmware burns a random key of its own and the pre-built image below can no longer be read.
+
+```
+cd firmware/esp32-c3
+# 0. BLOCK_KEY0 must be empty (KEY_PURPOSE_0 = USER, all zeros)
+espefuse.py --chip esp32c3 -p <PORT> summary
+
+# 1. HMAC key + encrypted NVS image from provision/door.csv
+python $IDF_PATH/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py encrypt \
+    provision/door.csv door_nvs_enc.bin 0x6000 --keygen \
+    --key_protect_hmac --kp_hmac_keygen --kp_hmac_keyfile hmac_key.bin --outdir provision
+#    -> provision/door_nvs_enc.bin, provision/keys/hmac_key.bin (git-ignored)
+
+# 2. Burn the HMAC key (asks you to type BURN; permanent)
+espefuse.py --chip esp32c3 -p <PORT> burn_key BLOCK_KEY0 provision/keys/hmac_key.bin HMAC_UP
+
+# 3. Secure build in its own folder (the normal build and sdkconfig are untouched)
+idf.py -B build_secure -D SDKCONFIG=build_secure/sdkconfig \
+    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.secure" set-target esp32c3 build
+#    bench test without a revocation sync: put CONFIG_DOOR_DEV_ALLOW_UNSYNCED=y in sdkconfig.devtest
+#    and use SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.secure;sdkconfig.devtest"
+
+# 4. Flash, write the encrypted NVS image, clear the old (plaintext) log partition
+idf.py -B build_secure -p <PORT> flash
+esptool.py --chip esp32c3 -p <PORT> write_flash 0x9000 provision/door_nvs_enc.bin
+esptool.py --chip esp32c3 -p <PORT> erase_region 0x210000 0x40000
+```
+
+Expected boot log: `NVS Encryption - Registering HMAC-based scheme`, `NVS partition "nvs" is encrypted`, the door provisioned and the access log ready.
+
+Check that the key is no longer readable from flash (prints `False` when encrypted):
+
+```
+esptool.py --chip esp32c3 -p <PORT> read_flash 0x9000 0x6000 /tmp/nvs_dump.bin
+python3 -c "import csv; d=open('/tmp/nvs_dump.bin','rb').read(); r={x['key']: x['value'] for x in csv.DictReader(open('provision/door.csv'))}; print('door key visible:', bytes.fromhex(r['door_key']) in d)"
+rm /tmp/nvs_dump.bin
+```
+
+Keep `provision/keys/hmac_key.bin` off the repository and off shared drives: it is needed to build a new NVS image for this board, and anyone who has it together with a flash dump can read the door key. To provision the board again, repeat steps 1 (with `--kp_hmac_inputkey provision/keys/hmac_key.bin` instead of `--kp_hmac_keygen --kp_hmac_keyfile hmac_key.bin`) and 4.
 
 ## End-to-end unlock test (Mac as the phone)
 

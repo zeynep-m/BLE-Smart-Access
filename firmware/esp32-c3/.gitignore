@@ -4,3 +4,6 @@ sdkconfig.old
 provision/*.csv
 provision/*.bin
 __pycache__/
+provision/keys/
+build_*/
+sdkconfig.devtest
