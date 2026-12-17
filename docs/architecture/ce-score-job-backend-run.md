@@ -61,5 +61,5 @@ print(m.groupby("label").flagged.mean())
 
 ## Still open
 
-- Where `score_job` runs permanently (a cron entry on the server or a service in `docker-compose.yml`, every 15–60 min) and the production `ce-risk` secret: SW decision.
-- Real, labelled logs (ML task 17, CE-T23): `python -m ce_analytics.real_logs <export>`.
+- The production `ce-risk` secret: SW decision. (`score_job` now runs every 15 min as the `score-job` service in `docker-compose.yml`, PR #90.)
+- Labelled logs from a live backend run (ML task 17, CE-T23): [results](ce-t23-live-run.md). Logs from real users and the real door are still open.
