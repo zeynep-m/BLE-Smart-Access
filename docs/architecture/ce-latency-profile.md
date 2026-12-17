@@ -17,6 +17,8 @@ An unlock passes through CE twice: once in the CE security service when the phon
 
 **CE share of one unlock:** about 2.7 ms (p95 of the service) + 0.33 ms (door) ≈ **3 ms**, under 1 % of the 500 ms budget. Even the worst measured case, the whole credential endpoint at 50 concurrent clients (p99 191 ms, which also includes the backend and the database), stays under the CE budget on its own.
 
+A live run with real JWT and the full scenario (CE-T23) measured a 12.5 ms median for the same credential endpoint, see [ce-t23-live-run](ce-t23-live-run.md); the difference comes from the setup, not from a regression.
+
 ## CE work outside the unlock path
 
 These steps do not delay an unlock, so they are not counted against the 500 ms budget.
