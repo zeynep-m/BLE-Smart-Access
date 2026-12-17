@@ -23,8 +23,8 @@
 | 10,000 records scored < 30 s | `python -m ce_analytics.evaluate` | ✅ (~0.4 s) |
 | No unsupported or fabricated answers | `services/analytics-assistant/tests` | ✅ |
 | Sensitivity: alarm budget, days to notice, training period, ablation (ML task 18) | `python -m ce_analytics.sensitivity`, [results](ce-ml-sensitivity.md) | ✅ synthetic · repeat on real logs |
-| Scores written to the backend (ML task 16) | `tests/test_score_job.py` (fake backend: token, paging, batches, rejected ids, retries); `services/backend/src/risk/power-cut.e2e.ce.test.js` (real backend, CE service and score_job, backend CI); [manual run](ce-score-job-backend-run.md) | ✅ against the real backend (6 Dec: 4,187 scores stored, 0 rejected) · permanent schedule open |
-| Model on exported, real-format logs (ML task 17) | `python -m ce_analytics.real_logs <export>`, `tests/test_real_logs.py` | ⏳ waiting for the SW export (simulator + backend, labelled) |
+| Scores written to the backend (ML task 16) | `tests/test_score_job.py` (fake backend: token, paging, batches, rejected ids, retries); `services/backend/src/risk/power-cut.e2e.ce.test.js` (real backend, CE service and score_job, backend CI); [manual run](ce-score-job-backend-run.md) | ✅ against the real backend (6 Dec: 4,187 scores stored, 0 rejected) · runs every 15 min as the `score-job` service in `docker-compose.yml` (`--profile analytics`, PR #90) |
+| Model on exported, real-format logs (ML task 17) | `python -m ce_analytics.real_logs <export>`, `tests/test_real_logs.py` | ⚠️ live backend + DoorSimulator, [results](ce-t23-live-run.md): 27 of 27 attacks flagged, refused by the right check and logged; the normal unlocks of the same one-minute burst were flagged too, so no false-positive rate yet (rerun with normal traffic at a realistic pace) · real phone and door not included |
 
 ## Run everything (from the repository root)
 
