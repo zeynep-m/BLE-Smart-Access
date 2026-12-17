@@ -27,6 +27,8 @@ Every attack was refused by the expected check (backend policy or door), and eve
 | A8 outside schedule | grant only for a window 12 h away, 3× | `OUTSIDE_SCHEDULE` | dec-61 … dec-63 | 0.597–0.648 suspicious |
 | A9 credential flood | 4 more requests within 60 s | `OUTSTANDING_CREDENTIAL` | dec-65 … dec-68 | 0.835–0.836 anomalous |
 
+Count normal and attack attempts with the `kind` column (`legit` / `attack`). The `label` column also names the two normal unlocks that belong to an attack setup ("A1 replay (original use)", "A5 (credential then used at its own door)"), so it shows only 54 rows called `normal`.
+
 ## Risk scores
 
 - 4,272 attempts scored, 214 flagged (192 suspicious, 22 anomalous).
@@ -44,7 +46,7 @@ Every attack was refused by the expected check (backend policy or door), and eve
 | Request + verify | 55 | 14.9 | 23.8 | 26.3 |
 | Door sync (revocation list + log upload) | 66 | 18.8 | 25.7 | 55.6 |
 
-Well under the 500 ms CE budget. Tap-to-granted on a phone (BLE scan, connect, GATT read/write) is not measured; see [ce-latency-profile](ce-latency-profile.md) for the board timings.
+Well under the 500 ms CE budget. Tap-to-granted on a phone (BLE scan, connect, GATT read/write) is not measured; see [ce-latency-profile](ce-latency-profile.md) for the board timings. The credential median here (12.5 ms) is higher than in the latency profile (5.8 ms) because this run used real JWT, the full scenario and the Python door in the same process; both are right for their setups.
 
 ## Reproduce
 
