@@ -186,6 +186,10 @@ idf.py -B build_fe -p <PORT> flash monitor        # first time only: plaintext, 
 
 **After the first boot, flash this board only with `idf.py -B build_fe -p <PORT> encrypted-app-flash` (app) or `encrypted-flash` (everything).** A plain `idf.py flash` writes plaintext that the board can no longer boot. The NVS image is still written with `esptool.py write_flash 0x9000 ...` as above. Release mode is not used, because it would block re-flashing over USB.
 
+## Secure Boot (EEE-T13): not enabled on this flash layout
+
+Secure Boot v2 (RSA-3072) was built on 2026-12-17 but not enabled on any board. With flash encryption and Secure Boot, the bootloader is 0x89a0 bytes; signing pads it to 0x9000 and appends a 4 KB signature sector, so the signed bootloader needs 0xA000 bytes. The partition table starts at 0x8000, so there are only 32 KB (0x8000) for it. Enabling Secure Boot therefore needs a different flash layout (partition table at 0xA000 or later, NVS moved and resized), which would differ from the layout of the demo board. For the prototype this was not done; Secure Boot stays future work and needs its own partition table and a re-provisioned board. Until then, the signing key must never be added to the repository.
+
 ## End-to-end unlock test (Mac as the phone)
 
 `tools/unlock_test.py` scans for the door, reads status and challenge, builds a credential with the **test** door key from `provision/door.csv` (via `tools/make_test_credential.py`), writes the unlock request and prints the door's answer. Test tooling only; never use it with a real door key.
