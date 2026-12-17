@@ -78,30 +78,42 @@ typedef struct __attribute__((packed)) {
     uint16_t count;
 } revl_header_t;
 
-static void
+/* Header and ids are stored as ONE blob: a single nvs_set_blob() is atomic, so a power cut leaves either
+ * the old list or the new one, never new ids with an old header (which could un-revoke a user). */
+static uint8_t s_blob[sizeof(revl_header_t) + sizeof(uint32_t) * CE_MAX_REVOKED];
+
+static bool
 save_list(const ce_door_t *d)
 {
-    revl_header_t h = {1, d->offline_deny, (int16_t)d->rssi_threshold_dbm, d->revoked_version, d->revoked_count};
+    revl_header_t h = {2, d->offline_deny, (int16_t)d->rssi_threshold_dbm, d->revoked_version, d->revoked_count};
+    size_t len = sizeof h + sizeof(uint32_t) * d->revoked_count;
+    memcpy(s_blob, &h, sizeof h);
+    memcpy(s_blob + sizeof h, d->revoked, sizeof(uint32_t) * d->revoked_count);
+
     nvs_handle_t nvs;
     esp_err_t err = nvs_open("revl", NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
-        /* ids first, header last: a torn write leaves the old header, which no longer matches -> fail closed */
-        err = nvs_set_blob(nvs, "ids", d->revoked, sizeof(uint32_t) * (d->revoked_count ? d->revoked_count : 1));
-        if (err == ESP_OK) err = nvs_set_blob(nvs, "hdr", &h, sizeof h);
+        err = nvs_set_blob(nvs, "list", s_blob, len);
         if (err == ESP_OK) err = nvs_commit(nvs);
         nvs_close(nvs);
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "revocation list not persisted (%s)", esp_err_to_name(err));
+        return false;
     }
+    return true;
 }
 
+/* Restores only the revoked ids and their version, so a revoked user stays revoked after a reboot and an
+ * older list cannot be replayed (rollback check). The door's policy (offline_deny, RSSI threshold) is NOT
+ * restored: it stays at the build default until the first accepted sync of this boot (ADR-0003), so the
+ * normal build still refuses unlocks after a reboot until a signed list is applied. */
 void
 door_sync_restore(ce_door_t *d)
 {
-    static uint32_t ids[CE_MAX_REVOKED];
+    static uint32_t ids[CE_MAX_REVOKED];   /* aligned copy: the ids sit at an odd offset in the blob */
     revl_header_t h;
-    size_t hlen = sizeof h, ilen = sizeof ids;
+    size_t len = sizeof s_blob;
     nvs_handle_t nvs;
     esp_err_t err = nvs_open("revl", NVS_READONLY, &nvs);
 
@@ -110,21 +122,27 @@ door_sync_restore(ce_door_t *d)
         return;
     }
     if (err == ESP_OK) {
-        err = nvs_get_blob(nvs, "hdr", &h, &hlen);
-        if (err == ESP_OK) err = nvs_get_blob(nvs, "ids", ids, &ilen);
+        err = nvs_get_blob(nvs, "list", s_blob, &len);
         nvs_close(nvs);
     }
-    if (err != ESP_OK || hlen != sizeof h || h.format != 1 || h.count > CE_MAX_REVOKED ||
-        ilen < sizeof(uint32_t) * h.count || ce_set_revoked(d, h.version, ids, h.count) != 0) {
-        /* Fail closed: refuse while offline until a fresh list is accepted. */
-        ESP_LOGE(TAG, "stored revocation list unreadable (%s): refusing offline credentials until next sync",
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGI(TAG, "no stored revocation list (first boot or never synced)");
+        return;
+    }
+    if (err == ESP_OK && len >= sizeof h) {
+        memcpy(&h, s_blob, sizeof h);
+    }
+    if (err != ESP_OK || len < sizeof h || h.format != 2 || h.count > CE_MAX_REVOKED ||
+        len != sizeof h + sizeof(uint32_t) * h.count ||
+        (memcpy(ids, s_blob + sizeof h, sizeof(uint32_t) * h.count), ce_set_revoked(d, h.version, ids, h.count)) != 0) {
+        /* Fail closed: a list exists but cannot be read, so refuse until a fresh list is accepted. */
+        ESP_LOGE(TAG, "stored revocation list unreadable (%s): refusing unlocks until the next sync",
                  esp_err_to_name(err));
         ce_set_config(d, d->rssi_threshold_dbm, 1);
         return;
     }
-    ce_set_config(d, h.rssi_threshold_dbm, h.offline_deny);
-    ESP_LOGI(TAG, "restored revocation list v%" PRIu32 ": %u users, offline_deny=%u, rssi>=%d",
-             h.version, (unsigned)h.count, (unsigned)h.offline_deny, (int)h.rssi_threshold_dbm);
+    ESP_LOGI(TAG, "restored revocation list v%" PRIu32 ": %u users (policy applies after the first sync)",
+             h.version, (unsigned)h.count);
 }
 
 /* ---------- HTTP helpers ---------- */
@@ -221,12 +239,14 @@ sync_revocations(void)
     gatt_door_lock(true);
     ce_revlist_result_t r = ce_revlist_apply(door, ctx.body, ctx.len, ctx.tag, nonce);
     if (r == CE_REVLIST_OK) {
-        save_list(door);          /* persist before the offline clock is reset (contract) */
-        s_last_sync_us = esp_timer_get_time();
+        bool saved = save_list(door);   /* persist before the offline clock is reset (contract) */
+        if (saved) {
+            s_last_sync_us = esp_timer_get_time();
+        }
         ESP_LOGI(TAG, "revocation list v%" PRIu32 " accepted: %u users, offline_deny=%u, rssi>=%d",
                  door->revoked_version, (unsigned)door->revoked_count, (unsigned)door->offline_deny,
                  door->rssi_threshold_dbm);
-        ok = true;
+        ok = saved;            /* not saved: retry soon, the door stays offline meanwhile */
     } else {
         ESP_LOGE(TAG, "revocation list REJECTED: reason %d (kept the old list)", (int)r);
     }
@@ -444,6 +464,11 @@ door_sync_start(void)
         ESP_LOGW(TAG, "Wi-Fi sync disabled: no wifi_ssid / backend_url in NVS namespace \"net\" (door works offline)");
         return;
     }
+    if (strncmp(s_url, "http://", 7) != 0) {
+        /* No CA bundle in this firmware: https:// would always fail. The CE MACs protect the messages. */
+        ESP_LOGW(TAG, "Wi-Fi sync disabled: backend_url must start with http:// (door works offline)");
+        return;
+    }
     /* Any failure here only disables sync: the door keeps working offline, it never reboots. */
     s_wifi = xEventGroupCreate();
     if (s_wifi == NULL) {
@@ -458,6 +483,7 @@ door_sync_start(void)
     if (err == ESP_OK && esp_netif_create_default_wifi_sta() == NULL) err = ESP_FAIL;
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     if (err == ESP_OK) err = esp_wifi_init(&init);
+    if (err == ESP_OK) err = esp_wifi_set_storage(WIFI_STORAGE_RAM);   /* password stays only in our "net" entry */
     if (err == ESP_OK) err = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL);
     if (err == ESP_OK) err = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi_event, NULL);
 

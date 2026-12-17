@@ -9,7 +9,8 @@
  *        OFF for now (DOOR_SYNC_UPLOAD_LOGS 0) until ACTUATION_PENDING / ACTUATION_FAILED (#87) are agreed.
  *
  * Configuration in NVS namespace "net" (provision/door.csv, never in Git):
- *   wifi_ssid, wifi_pass, backend_url (e.g. http://192.168.1.20:3000)
+ *   wifi_ssid, wifi_pass, backend_url (e.g. http://192.168.1.20:3000). backend_url must be http://:
+ *   the firmware has no CA bundle for https://; the messages are protected by the CE MACs, not by TLS.
  * Without it the door keeps working offline and logs "Wi-Fi sync disabled".
  *
  * Sync never runs while a phone is connected over BLE (EEE rule), so an unlock is never slowed down.
@@ -19,9 +20,10 @@
 #include <stdint.h>
 #include "ce_verify.h"
 
-/* Restore the last accepted revocation list from flash. Call after ce_door_init(), before the first
- * unlock, with the door lock free. A list that exists but cannot be read makes the door refuse every
- * credential until the next accepted sync (a corrupted file must never un-revoke anyone). */
+/* Restore the last accepted revocation list (ids and version) from flash. Call after ce_door_init(), before
+ * the first unlock, with the door lock free. The door policy (offline mode, RSSI threshold) is not restored:
+ * it comes from the first accepted sync after boot. A list that exists but cannot be read makes the door
+ * refuse every credential until the next accepted sync (a corrupted file must never un-revoke anyone). */
 void door_sync_restore(ce_door_t *door);
 
 /* Start Wi-Fi and the sync task. Call once after gatt_svr_init(). Safe to call when not configured. */
