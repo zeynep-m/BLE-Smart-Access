@@ -174,6 +174,18 @@ rm /tmp/nvs_dump.bin
 
 Keep `provision/keys/hmac_key.bin` off the repository and off shared drives: it is needed to build a new NVS image for this board, and anyone who has it together with a flash dump can read the door key. To provision the board again, repeat steps 1 (with `--kp_hmac_inputkey provision/keys/hmac_key.bin` instead of `--kp_hmac_keygen --kp_hmac_keyfile hmac_key.bin`) and 4.
 
+## Flash encryption (EEE-T13): development mode
+
+`sdkconfig.flashenc` turns on flash encryption in development mode. Tested on the spare board only. On the first boot the bootloader generates an XTS-AES-128 key in eFuse `BLOCK_KEY1` (not readable) and encrypts the bootloader, the partition table and the app. It also burns `DIS_PAD_JTAG` and `DIS_USB_JTAG`. USB serial download stays enabled, so the board can still be flashed. The NVS partitions are not flash-encrypted; they use the NVS encryption above. The bootloader log level is WARN so that the bootloader fits below the partition table (0x8000).
+
+```
+idf.py -B build_fe -D SDKCONFIG=build_fe/sdkconfig \
+    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.secure;sdkconfig.flashenc" set-target esp32c3 build
+idf.py -B build_fe -p <PORT> flash monitor        # first time only: plaintext, encrypted on first boot
+```
+
+**After the first boot, flash this board only with `idf.py -B build_fe -p <PORT> encrypted-app-flash` (app) or `encrypted-flash` (everything).** A plain `idf.py flash` writes plaintext that the board can no longer boot. The NVS image is still written with `esptool.py write_flash 0x9000 ...` as above. Release mode is not used, because it would block re-flashing over USB.
+
 ## End-to-end unlock test (Mac as the phone)
 
 `tools/unlock_test.py` scans for the door, reads status and challenge, builds a credential with the **test** door key from `provision/door.csv` (via `tools/make_test_credential.py`), writes the unlock request and prints the door's answer. Test tooling only; never use it with a real door key.
